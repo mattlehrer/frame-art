@@ -1,7 +1,8 @@
 import os
 from pathlib import Path
 
-TV_HOST = os.environ.get("TV_HOST", "192.168.0.117")
+# The Frame's address. Required: the app refuses to start without it.
+TV_HOST = os.environ.get("TV_HOST", "").strip()
 TV_NAME = os.environ.get("TV_NAME", "frame-art")
 DATA_DIR = Path(os.environ.get("DATA_DIR", "data"))
 KEEP_UPLOADS = int(os.environ.get("KEEP_UPLOADS", "15"))

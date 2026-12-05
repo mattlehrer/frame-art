@@ -21,6 +21,8 @@ _tv_state = {"value": "unknown", "at": 0.0}
 
 @asynccontextmanager
 async def lifespan(app):
+    if not config.TV_HOST:
+        raise RuntimeError("Set TV_HOST to the IP address of your Frame TV.")
     db.init()
     if config.BACKGROUND:
         indexer.start()

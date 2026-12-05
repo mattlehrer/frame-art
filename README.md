@@ -12,26 +12,72 @@ A home-network web app for choosing museum art and showing it on a Samsung Frame
 
 There are no logins: anyone who can reach the app can use it. Do not expose it to the internet.
 
+## What you need
+
+- A Samsung Frame TV on the same network as the app, with a fixed (reserved) IP address.
+  Built against a 2022 55" model (LS03B); other years are untested.
+- [uv](https://docs.astral.sh/uv/) to run it from source, or Docker.
+
 ## Run locally
+
+Install, replacing the address below with your TV's:
 
     uv venv --managed-python --python 3.13 .venv
     uv pip install --python .venv/bin/python -r requirements-dev.txt
-    .venv/bin/uvicorn app.main:app --port 8000
+    TV_HOST=192.168.1.50 .venv/bin/uvicorn app.main:app --port 8000
+
+`TV_HOST` is required; the app will not start without it. Open <http://localhost:8000>, turn
+the TV on, press **Pair with TV** and choose Allow on the TV. To use it from a phone, add
+`--host 0.0.0.0` and open the computer's address instead.
+
+Search results appear as the catalog is fetched from the museums, so a new install starts empty.
+
+## Run with Docker
+
+    docker build -t frame-art .
+    docker run -d -p 8000:8000 -e TV_HOST=192.168.1.50 -v frame-art:/data frame-art
+
+## Develop
+
     .venv/bin/python -m pytest
+
+Tests need no TV and no `TV_HOST`. The layout:
+
+| Path | Contents |
+|---|---|
+| `app/main.py` | HTTP API |
+| `app/tv.py`, `app/display.py` | TV connection; uploading, showing and rotation |
+| `app/sources/`, `app/indexer.py` | One module per museum, and the background catalog sync |
+| `app/search.py`, `app/artists.py` | Search, shelves and artist matching |
+| `app/fit.py`, `app/images.py` | Fit rules and rendering |
+| `app/static/` | Web page in plain HTML, CSS and JavaScript, with no build step |
+
+## Notes for coding agents
+
+- To run the app without a TV or museum crawling, use
+  `BACKGROUND=0 TV_HOST=192.0.2.1 .venv/bin/uvicorn app.main:app`. The catalog stays empty
+  unless `DATA_DIR` already holds one.
+- A configured `TV_HOST` is somebody's real TV. Ask before pairing, uploading, changing the
+  picture or deleting anything on it.
+- Keep scripts that touch a TV outside the repository, and don't name them like tests, or
+  pytest may run them.
+- Keep the User-Agent generic and free of personal details.
+- Museum APIs have limits; don't raise the request rates to speed up a crawl.
 
 ## Deploy with Coolify
 
 1. Create an application from this repository using the **Dockerfile** build pack.
 2. Set the exposed port to `8000`.
 3. Add persistent storage mounted at `/data`. It holds the TV pairing token, favorites and catalog.
-4. Set `TV_HOST` to the TV's address, and reserve that address in your router.
+4. Set the `TV_HOST` environment variable to the TV's address (required), and reserve that
+   address in your router.
 5. Deploy, open the app, press **Pair with TV**, and choose Allow on the TV.
 
 ## Settings
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `TV_HOST` | `192.168.0.117` | The Frame's IP address |
+| `TV_HOST` | none, required | The Frame's IP address |
 | `TV_NAME` | `frame-art` | Name shown on the TV's Allow prompt |
 | `DATA_DIR` | `data` (`/data` in Docker) | Database, token and image cache |
 | `KEEP_UPLOADS` | `15` | App uploads kept on the TV |
@@ -60,3 +106,7 @@ once, so the first pass takes under an hour. Some titles are only available in D
 - **Full screen** by default when a 16:9 crop loses 8% or less.
 - **Matted** otherwise. Cropping to fill stays available when it loses 45% or less.
 - Works needing more than 1.3× enlargement, or with extreme shapes, are hidden.
+
+## License
+
+[MIT](LICENSE). Artworks and their records come from the museums and are subject to their terms.
