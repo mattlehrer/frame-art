@@ -1,6 +1,6 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
-const state = { tab: "discover", shelf: "", seed: 1 + Math.floor(Math.random() * 1e6), offset: 0, run: 0,
+const state = { tab: "discover", shelf: "", artist: "", seed: 1 + Math.floor(Math.random() * 1e6), offset: 0, run: 0,
   work: null, layout: "mat", mat: localStorage.getItem("mat") || "ivory", pos: 0.5 };
 const TV_TEXT = { art: "TV in art mode", tv: "TV is being watched", on: "TV on", standby: "TV in standby",
   off: "TV off", unreachable: "TV unreachable", unpaired: "TV not paired", unknown: "Checking TV…" };
@@ -40,11 +40,14 @@ async function load(reset = true) {
   const discover = state.tab === "discover";
   $("controls").hidden = !discover;
   $("rotation").hidden = state.tab !== "favorites";
+  $("artist").hidden = !state.artist;
+  $("artist").textContent = `${state.artist} ×`;
+  $("artist").setAttribute("aria-label", `Stop showing only ${state.artist}`);
   let data;
   try {
     if (discover) {
       const p = new URLSearchParams({ q: $("q").value, shelf: state.shelf, type: $("type").value,
-        source: $("source").value, full_only: $("full").checked, seed: state.seed, offset: state.offset });
+        source: $("source").value, full_only: $("full").checked, seed: state.seed, offset: state.offset, artist: state.artist });
       data = await api(`/api/works?${p}`);
     } else {
       data = await api(`/api/${state.tab}`);
@@ -78,13 +81,39 @@ function updatePreview() {
     : state.layout === "fill" && pct ? `Crops ${pct}% of the work` : "";
 }
 
+function clearFilters() {
+  state.shelf = ""; $("q").value = ""; $("type").value = ""; $("source").value = ""; $("full").checked = false;
+  for (const b of $("shelves").children) b.setAttribute("aria-pressed", false);
+}
+
+// Everything by one artist, across all museums.
+function showArtist(name) {
+  $("detail").close();
+  clearFilters();
+  state.artist = name;
+  state.tab = "discover";
+  for (const b of $("tabs").children) b.setAttribute("aria-pressed", b.dataset.tab === "discover");
+  $("grid").replaceChildren();
+  window.scrollTo(0, 0);
+  load();
+}
+
 async function open(id) {
   const w = await api(`/api/works/${encodeURIComponent(id)}`);
   Object.assign(state, { work: w, layout: w.fit === "full" ? "fill" : "mat", pos: 0.5 });
   $("pos").value = 0.5;
   $("title").textContent = w.title;
   $("preview").alt = w.title;
-  $("byline").textContent = [w.artist, w.date_text, w.medium, w.source_label].filter(Boolean).join(" · ");
+  const rest = [w.date_text, w.medium, w.source_label].filter(Boolean).join(" · ");
+  let who = w.artist;
+  if (w.artist_searchable) {
+    who = document.createElement("button");
+    who.className = "link";
+    who.textContent = w.artist;
+    who.title = "See everything by this artist";
+    who.onclick = () => showArtist(w.artist);
+  }
+  $("byline").replaceChildren(...(who ? [who, rest ? " · " : ""] : []), rest);
   $("page").href = /^https:\/\//.test(w.page_url || "") ? w.page_url : "#";
   $("layouts").querySelector("[data-layout=fill]").disabled = !w.can_fill;
   $("fav").textContent = w.favorite ? "♥ Favorited" : "♡ Favorite";
@@ -116,10 +145,11 @@ $("q").oninput = () => { clearTimeout(timer); timer = setTimeout(load, 250); };
 $("type").onchange = $("source").onchange = $("full").onchange = () => load();
 $("shuffle").onclick = () => {
   state.seed = 1 + Math.floor(Math.random() * 1e6);
-  state.shelf = ""; $("q").value = "";
+  state.shelf = ""; state.artist = ""; $("q").value = "";
   for (const b of $("shelves").children) b.setAttribute("aria-pressed", false);
   load();
 };
+$("artist").onclick = () => { state.artist = ""; load(); };
 $("more").onclick = () => load(false);
 $("tabs").onclick = (e) => {
   if (!e.target.dataset.tab) return;

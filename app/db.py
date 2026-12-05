@@ -2,7 +2,7 @@ import sqlite3
 import time
 from contextlib import contextmanager
 
-from . import config
+from . import artists, config
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS works (
@@ -48,6 +48,7 @@ def connect():
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(config.DATA_DIR / "frame.db", timeout=30)
     con.row_factory = sqlite3.Row
+    con.create_function("artist_key", 1, artists.key, deterministic=True)
     try:
         with con:
             yield con

@@ -37,4 +37,6 @@ dialog::backdrop { background:rgb(0 0 0 / .65); }
 #mats button { width:34px; height:34px; flex:none; padding:0; }
 #mats button[aria-pressed=true] { box-shadow:0 0 0 3px var(--accent); }
 a { color:var(--accent); }
+.link { background:none; border:0; padding:0; color:var(--accent); text-decoration:underline; }
+#artist { margin-top:10px; border-radius:999px; }
 #similar { grid-template-columns:repeat(auto-fill, minmax(130px, 1fr)); }

@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import config, db, display, images, indexer, search, tv
+from . import artists, config, db, display, images, indexer, search, tv
 from .sources import SOURCES
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -66,15 +66,16 @@ def is_favorite(work_id):
 @app.get("/api/works")
 def works(q: str = Query("", max_length=200), shelf: str = "", type: str = "", source: str = "",
           full_only: bool = False, seed: int = 1, offset: int = Query(0, ge=0),
-          limit: int = Query(48, ge=1, le=100)):
-    return search.search(q, shelf, type, source, full_only, seed, offset, limit)
+          limit: int = Query(48, ge=1, le=100), artist: str = Query("", max_length=300)):
+    return search.search(q, shelf, type, source, full_only, seed, offset, limit, artist)
 
 
 @app.get("/api/works/{work_id}")
 def work(work_id: str):
     w = work_or_404(work_id)
     return {**w, "source_label": SOURCES[w["source"]].LABEL, "favorite": is_favorite(work_id),
-            "similar": search.similar(w)}
+            "similar": search.similar(w),
+            "artist_searchable": bool(artists.key(w["artist"]))}
 
 
 @app.get("/api/meta")

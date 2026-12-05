@@ -226,3 +226,27 @@ def test_met_listing_survives_a_timeout(monkeypatch):
 
     assert met.ids(Session(), ["highlights"]) == [7, 8]
     assert waits == [30]
+
+
+def test_artist_view_spans_museum_spellings():
+    names = ["Rembrandt van Rijn", "Rembrandt (Rembrandt van Rijn)", "Rembrandt",
+             "Workshop of Rembrandt van Rijn", "Rembrandt Peale", "Unknown artist"]
+    for i, name in enumerate(names):
+        add(id=f"cma:{i}", artist=name, year=1650 - i)
+    found = search.search(artist="Rembrandt van Rijn")
+    assert [w["id"] for w in found["works"]] == ["cma:2", "cma:1", "cma:0"]   # oldest first
+    assert search.search(artist="Unknown artist")["total"] == 0
+
+
+def test_artist_keys():
+    from app import artists
+
+    assert artists.key("Albrecht Dürer") == artists.key("Albrecht Durer (German, 1471–1528)")
+    assert artists.key("Goya (Francisco de Goya y Lucientes)") == artists.key("Francisco de Goya")
+    assert artists.key("Anonymous") == artists.key("") == artists.key(None) == ""
+
+
+def test_artist_view_lists_paintings_first():
+    add(id="cma:1", year=1630, type="Print")
+    add(id="cma:2", year=1660)
+    assert [w["id"] for w in search.search(artist="Claude Monet")["works"]] == ["cma:2", "cma:1"]

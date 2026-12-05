@@ -1,6 +1,6 @@
 import re
 
-from . import db
+from . import artists, db
 
 # Preset searches, written as FTS5 expressions.
 SHELVES = {
@@ -20,7 +20,7 @@ def fts_query(text: str) -> str:
     return " ".join(f'"{t}"*' for t in re.findall(r"\w+", text)[:12])
 
 
-def search(q="", shelf="", type="", source="", full_only=False, seed=1, offset=0, limit=48):
+def search(q="", shelf="", type="", source="", full_only=False, seed=1, offset=0, limit=48, artist=""):
     where, args = [], []
     match = SHELVES[shelf][1] if shelf in SHELVES else ""
     words = fts_query(q)
@@ -39,11 +39,19 @@ def search(q="", shelf="", type="", source="", full_only=False, seed=1, offset=0
             args.append(value)
     if full_only:
         where.append("w.fit='full'")
+    if artist:
+        wanted = artists.key(artist)
+        if not wanted:
+            return {"total": 0, "works": []}
+        where.append("artist_key(w.artist)=?")
+        args.append(wanted)
     clause = "WHERE " + " AND ".join(where) if where else ""
     if words:
         # Title and artist matter most; paintings and highlights get a nudge.
         order = "bm25(works_fts, 5, 8, 2, 1) - w.boost - (w.type='Painting')*2, w.id"
         order_args = []
+    elif artist:
+        order, order_args = "w.type!='Painting', w.year IS NULL, w.year, w.title, w.id", []
     else:
         # Stable shuffle: the same seed pages consistently, a new seed is a new wall.
         order = "((w.rowid * 2654435761 + ?) % 1000003) / (1 + w.boost*2 + (w.type='Painting')*6), w.id"
