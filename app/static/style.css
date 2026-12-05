@@ -1,6 +1,8 @@
 :root { color-scheme: light dark; --bg:#f4f1ea; --panel:#fffdf8; --ink:#201d19; --dim:#6d665c; --line:#ddd6c9; --accent:#7a3b2e; }
 @media (prefers-color-scheme: dark) { :root { --bg:#141311; --panel:#1e1c19; --ink:#eee9df; --dim:#a39b8e; --line:#34302a; --accent:#d58a6f; } }
 * { box-sizing: border-box; }
+/* Keep the scrollbar's space on short tabs, so the page doesn't shift sideways between them. */
+html { scrollbar-gutter: stable; }
 [hidden] { display: none !important; }
 body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.45 system-ui, sans-serif; }
 header, main { max-width:1200px; margin:0 auto; padding:12px 16px; }
