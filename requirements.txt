@@ -1,0 +1,7 @@
+fastapi==0.165.1
+uvicorn==0.55.0
+pillow==13.0.0
+requests==2.34.2
+websocket-client==1.9.2
+websockets==17.4
+samsungframetv @ https://github.com/NickWaterton/samsung-tv-ws-api/archive/bd8fd17aaa5e64eb361cb757b232a8925c22168f.tar.gz

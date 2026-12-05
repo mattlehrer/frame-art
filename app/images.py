@@ -1,0 +1,116 @@
+"""Downloading, caching and rendering artwork."""
+import hashlib
+import io
+import os
+import threading
+
+from PIL import Image, ImageCms, ImageDraw, ImageOps
+
+from . import config, fit, net
+
+MATS = {
+    "ivory": (236, 231, 220),
+    "white": (246, 246, 244),
+    "stone": (176, 170, 160),
+    "sage": (128, 139, 120),
+    "navy": (34, 45, 66),
+    "charcoal": (48, 47, 46),
+    "black": (14, 14, 14),
+}
+MAX_BYTES = 40 * 1024 * 1024
+_slots = threading.Semaphore(4)  # be gentle with the museums
+_session = net.session()
+
+
+def cached(url: str, bucket: str) -> bytes:
+    directory = config.DATA_DIR / "cache" / bucket
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / hashlib.sha256(url.encode()).hexdigest()
+    try:
+        data = path.read_bytes()
+        os.utime(path)
+        return data
+    except FileNotFoundError:
+        pass
+    with _slots, _session.get(url, timeout=90, stream=True) as r:
+        r.raise_for_status()
+        if not r.headers.get("Content-Type", "").startswith("image/"):
+            raise ValueError("the museum did not return an image")
+        buf = bytearray()
+        for chunk in r.iter_content(65536):
+            buf += chunk
+            if len(buf) > MAX_BYTES:
+                raise ValueError("image is too large")
+    tmp = path.with_suffix(f".{threading.get_ident()}.tmp")
+    tmp.write_bytes(buf)
+    tmp.replace(path)
+    _trim()
+    return bytes(buf)
+
+
+def _trim():
+    """Drop the least recently used files once the cache is over its limit."""
+    files = [(p, p.stat()) for p in (config.DATA_DIR / "cache").rglob("*") if p.is_file()]
+    excess = sum(s.st_size for _, s in files) - config.CACHE_MB * 1024 * 1024
+    for path, stat in sorted(files, key=lambda f: f[1].st_mtime):
+        if excess <= 0:
+            break
+        path.unlink(missing_ok=True)
+        excess -= stat.st_size
+
+
+def load(data: bytes) -> Image.Image:
+    img = ImageOps.exif_transpose(Image.open(io.BytesIO(data)))
+    profile = img.info.get("icc_profile")
+    if profile and img.mode in ("RGB", "CMYK"):
+        try:
+            img = ImageCms.profileToProfile(
+                img, ImageCms.ImageCmsProfile(io.BytesIO(profile)),
+                ImageCms.createProfile("sRGB"), outputMode="RGB")
+        except ImageCms.PyCMSError:
+            pass
+    return img.convert("RGB")
+
+
+def thumbnail(url: str) -> bytes:
+    img = load(cached(url, "thumbs"))
+    img.thumbnail((600, 600), Image.LANCZOS)
+    out = io.BytesIO()
+    img.save(out, "JPEG", quality=82)
+    return out.getvalue()
+
+
+def render(src: Image.Image, layout: str, mat: str = "ivory", pos: float = 0.5,
+           width: int = fit.CANVAS_W) -> Image.Image:
+    """The exact picture the TV shows. Smaller widths give a proportional preview.
+
+    layout "fill" crops to 16:9, with pos (0..1) sliding the crop along the longer side.
+    layout "mat" shows the whole work. Nothing is ever stretched.
+    """
+    height = round(width * fit.CANVAS_H / fit.CANVAS_W)
+    pos = min(1.0, max(0.0, pos))
+    if layout == "fill":
+        return ImageOps.fit(src, (width, height), Image.LANCZOS, centering=(pos, pos))
+    k = width / fit.CANVAS_W
+    box_w, box_h = fit.MAT_BOX_W * k, fit.MAT_BOX_H * k
+    scale = min(box_w / src.width, box_h / src.height)
+    art = src.resize((round(src.width * scale), round(src.height * scale)), Image.LANCZOS)
+    color = MATS.get(mat, MATS["ivory"])
+    canvas = Image.new("RGB", (width, height), color)
+    x, y = (width - art.width) // 2, (height - art.height) // 2
+    # A thin bevel, like the cut edge of a real mat.
+    edge = max(1, round(7 * k))
+    light = sum(color) > 200
+    bevel = tuple(min(255, c + 14) for c in color) if light else tuple(c + 70 for c in color)
+    draw = ImageDraw.Draw(canvas)
+    draw.rectangle([x - edge, y - edge, x + art.width + edge - 1, y + art.height + edge - 1], fill=bevel)
+    draw.rectangle([x - edge - 1, y - edge - 1, x + art.width + edge, y + art.height + edge],
+                   outline=tuple(max(0, c - 28) for c in color))
+    canvas.paste(art, (x, y))
+    return canvas
+
+
+def jpeg(img: Image.Image, quality=93) -> bytes:
+    out = io.BytesIO()
+    img.save(out, "JPEG", quality=quality, subsampling=0)
+    return out.getvalue()

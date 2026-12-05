@@ -1,0 +1,183 @@
+"use strict";
+const $ = (id) => document.getElementById(id);
+const state = { tab: "discover", shelf: "", seed: 1 + Math.floor(Math.random() * 1e6), offset: 0, run: 0,
+  work: null, layout: "mat", mat: localStorage.getItem("mat") || "ivory", pos: 0.5 };
+const TV_TEXT = { art: "TV in art mode", tv: "TV is being watched", on: "TV on", standby: "TV in standby",
+  off: "TV off", unreachable: "TV unreachable", unpaired: "TV not paired", unknown: "Checking TV…" };
+
+async function api(path, options = {}) {
+  if (options.body) {
+    options.body = JSON.stringify(options.body);
+    options.headers = { "Content-Type": "application/json" };
+  }
+  const r = await fetch(path, options);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Something went wrong.");
+  return data;
+}
+
+// Museum metadata is untrusted: always textContent, never innerHTML.
+function card(w) {
+  const li = document.createElement("li"), btn = document.createElement("button");
+  const box = document.createElement("div"), img = document.createElement("img");
+  box.className = "thumb";
+  img.loading = "lazy";
+  img.src = `/img/thumb/${encodeURIComponent(w.id)}`;
+  img.alt = "";
+  box.append(img);
+  const title = document.createElement("strong"), sub = document.createElement("small");
+  title.textContent = w.title;
+  sub.textContent = [w.artist, w.date_text].filter(Boolean).join(", ") || w.type;
+  btn.append(box, title, sub);
+  btn.onclick = () => open(w.id);
+  li.append(btn);
+  return li;
+}
+
+async function load(reset = true) {
+  const run = ++state.run;
+  if (reset) state.offset = 0;
+  const discover = state.tab === "discover";
+  $("controls").hidden = !discover;
+  $("rotation").hidden = state.tab !== "favorites";
+  let data;
+  try {
+    if (discover) {
+      const p = new URLSearchParams({ q: $("q").value, shelf: state.shelf, type: $("type").value,
+        source: $("source").value, full_only: $("full").checked, seed: state.seed, offset: state.offset });
+      data = await api(`/api/works?${p}`);
+    } else {
+      data = await api(`/api/${state.tab}`);
+    }
+  } catch (e) {
+    $("note").textContent = e.message;
+    return;
+  }
+  if (run !== state.run) return; // a newer search replaced this one
+  if (reset) $("grid").replaceChildren();
+  $("grid").append(...data.works.map(card));
+  state.offset += data.works.length;
+  const total = data.total ?? data.works.length;
+  $("more").hidden = !discover || state.offset >= total || !data.works.length;
+  $("note").textContent = total ? `${total.toLocaleString()} works` : {
+    discover: "Nothing found. The catalog may still be loading.",
+    favorites: "No favorites yet. Open a work and tap Favorite.",
+    history: "Nothing has been shown yet." }[state.tab];
+}
+
+function updatePreview() {
+  const w = state.work;
+  const p = new URLSearchParams({ layout: state.layout, mat: state.mat, pos: state.pos });
+  $("preview").src = `/img/preview/${encodeURIComponent(w.id)}?${p}`;
+  for (const b of $("layouts").querySelectorAll("button")) b.setAttribute("aria-pressed", b.dataset.layout === state.layout);
+  for (const b of $("mats").children) b.setAttribute("aria-pressed", b.dataset.mat === state.mat);
+  $("mats").hidden = state.layout !== "mat";
+  $("posrow").hidden = state.layout !== "fill" || w.crop_loss < 0.01;
+  const pct = Math.round(w.crop_loss * 100);
+  $("loss").textContent = !w.can_fill ? "Too different a shape or too small to fill the screen"
+    : state.layout === "fill" && pct ? `Crops ${pct}% of the work` : "";
+}
+
+async function open(id) {
+  const w = await api(`/api/works/${encodeURIComponent(id)}`);
+  Object.assign(state, { work: w, layout: w.fit === "full" ? "fill" : "mat", pos: 0.5 });
+  $("pos").value = 0.5;
+  $("title").textContent = w.title;
+  $("preview").alt = w.title;
+  $("byline").textContent = [w.artist, w.date_text, w.medium, w.source_label].filter(Boolean).join(" · ");
+  $("page").href = /^https:\/\//.test(w.page_url || "") ? w.page_url : "#";
+  $("layouts").querySelector("[data-layout=fill]").disabled = !w.can_fill;
+  $("fav").textContent = w.favorite ? "♥ Favorited" : "♡ Favorite";
+  $("jobmsg").textContent = "";
+  $("similar").replaceChildren(...w.similar.map(card));
+  $("morehead").hidden = !w.similar.length;
+  updatePreview();
+  if (!$("detail").open) $("detail").showModal();
+  $("detail").scrollTop = 0;
+}
+
+async function poll() {
+  try {
+    const s = await api("/api/status");
+    let text = TV_TEXT[s.tv] || s.tv;
+    if (s.last_shown) text += ` · last: ${s.last_shown.title}`;
+    if (s.index.running) text += ` · indexing (${s.index.count.toLocaleString()} works)`;
+    $("tvstatus").textContent = text;
+    $("pair").hidden = s.paired;
+    if (state.work && s.job.work_id === state.work.id) $("jobmsg").textContent = s.job.message;
+    if (state.tab === "discover" && !$("grid").children.length && s.index.count && !$("q").value) load();
+  } catch { $("tvstatus").textContent = "Server unreachable"; }
+}
+
+let timer;
+$("q").oninput = () => { clearTimeout(timer); timer = setTimeout(load, 250); };
+$("type").onchange = $("source").onchange = $("full").onchange = () => load();
+$("shuffle").onclick = () => {
+  state.seed = 1 + Math.floor(Math.random() * 1e6);
+  state.shelf = ""; $("q").value = "";
+  for (const b of $("shelves").children) b.setAttribute("aria-pressed", false);
+  load();
+};
+$("more").onclick = () => load(false);
+$("tabs").onclick = (e) => {
+  if (!e.target.dataset.tab) return;
+  state.tab = e.target.dataset.tab;
+  for (const b of $("tabs").children) b.setAttribute("aria-pressed", b === e.target);
+  $("grid").replaceChildren();
+  load();
+};
+$("close").onclick = () => $("detail").close();
+$("layouts").onclick = (e) => { if (e.target.dataset.layout) { state.layout = e.target.dataset.layout; updatePreview(); } };
+$("pos").onchange = () => { state.pos = Number($("pos").value); updatePreview(); };
+$("show").onclick = async () => {
+  $("show").disabled = true;
+  try {
+    const job = await api("/api/show", { method: "POST",
+      body: { id: state.work.id, layout: state.layout, mat: state.mat, pos: state.pos } });
+    $("jobmsg").textContent = job.message;
+    for (const wait of [2000, 5000, 9000, 15000]) setTimeout(poll, wait);
+  } catch (e) { $("jobmsg").textContent = e.message; }
+  $("show").disabled = false;
+};
+$("fav").onclick = async () => {
+  const w = state.work;
+  const r = await api(`/api/favorites/${encodeURIComponent(w.id)}`, { method: w.favorite ? "DELETE" : "PUT" });
+  w.favorite = r.favorite;
+  $("fav").textContent = r.favorite ? "♥ Favorited" : "♡ Favorite";
+  if (state.tab === "favorites") load();
+};
+$("pair").onclick = async () => {
+  $("tvstatus").textContent = "Press Allow on the TV…";
+  $("pair").disabled = true;
+  try { await api("/api/tv/pair", { method: "POST" }); await poll(); }
+  catch (e) { $("tvstatus").textContent = e.message; }
+  $("pair").disabled = false;
+};
+$("rotate").onchange = () => api("/api/settings", { method: "PUT", body: { rotation_hours: Number($("rotate").value) } });
+
+(async () => {
+  const meta = await api("/api/meta");
+  for (const s of meta.sources) $("source").add(new Option(s.label, s.id));
+  for (const s of meta.shelves) {
+    const b = document.createElement("button");
+    b.textContent = s.label;
+    b.setAttribute("aria-pressed", false);
+    b.onclick = () => {
+      state.shelf = state.shelf === s.id ? "" : s.id;
+      for (const other of $("shelves").children) other.setAttribute("aria-pressed", other === b && !!state.shelf);
+      load();
+    };
+    $("shelves").append(b);
+  }
+  for (const [name, color] of Object.entries(meta.mats)) {
+    const b = document.createElement("button");
+    b.dataset.mat = name; b.title = name; b.setAttribute("aria-label", `${name} mat`);
+    b.style.background = color;
+    b.onclick = () => { state.mat = name; localStorage.setItem("mat", name); updatePreview(); };
+    $("mats").append(b);
+  }
+  $("rotate").value = String((await api("/api/settings")).rotation_hours);
+  load();
+  poll();
+  setInterval(poll, 10000);
+})();

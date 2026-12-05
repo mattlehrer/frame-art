@@ -1,0 +1,144 @@
+import io
+
+import pytest
+from PIL import Image
+
+from app import config, db, display, fit, images, indexer, search
+
+
+def raw(id="cma:1", w=3400, h=1900, **extra):
+    return {"id": id, "source": "cma", "title": "Harbor at Dusk", "artist": "Claude Monet",
+            "date_text": "1890", "year": 1890, "type": "Painting", "medium": "oil", "tags": "sea",
+            "page_url": "https://x", "image_url": f"https://x/{id}.jpg", "thumb_url": f"https://x/{id}t.jpg",
+            "width": w, "height": h, "boost": 0, **extra}
+
+
+def add(**kw):
+    db.upsert_works([indexer.prepare(raw(**kw))])
+
+
+@pytest.mark.parametrize("size,expected", [
+    ((3400, 1900), ("full", True)),
+    ((3400, 2700), ("mat", True)),    # 5:4, croppable by choice
+    ((2400, 3400), ("mat", False)),   # portrait
+    ((1300, 1500), ("mat", False)),   # enough for a mat (1.2x)
+])
+def test_fit(size, expected):
+    result = fit.assess(*size)
+    assert (result.kind, result.can_fill) == expected
+
+
+@pytest.mark.parametrize("size", [(900, 700), (8000, 1000), (1000, 5000), (0, 5)])
+def test_fit_rejects(size):
+    assert fit.assess(*size) is None
+
+
+@pytest.mark.parametrize("layout", ["mat", "fill"])
+def test_render_is_exactly_4k_and_unstretched(layout):
+    out = images.render(Image.new("RGB", (1500, 2000), (200, 0, 0)), layout)
+    assert out.size == (3840, 2160)
+    if layout == "mat":
+        red = out.point(lambda v: 255 if v > 190 else 0).split()
+        left, top, right, bottom = Image.merge("RGB", red).convert("RGB").getbbox() or (0, 0, 0, 0)
+        assert out.getpixel((1920, 1080)) == (200, 0, 0)
+        assert out.getpixel((5, 5)) == images.MATS["ivory"]
+        assert out.getpixel((1920 - 674, 1080)) == (200, 0, 0)   # 1350 wide = 3:4 of 1800 tall
+        assert out.getpixel((1920 - 690, 1080)) != (200, 0, 0)
+
+
+def test_search_and_filters():
+    add()
+    add(id="cma:2", w=2000, h=3000, title="Portrait of a Lady", artist="Someone", tags="people")
+    assert search.search(q="harb")["total"] == 1
+    assert search.search(shelf="seascapes")["total"] == 1
+    assert search.search(full_only=True)["total"] == 1
+    assert search.search()["total"] == 2
+    assert search.search(q='") OR *')["total"] == 0   # hostile input is just words
+    assert search.search(q="!!!")["total"] == 0
+    add(title="Renamed")                              # update keeps the text index in step
+    assert search.search(q="harbor")["total"] == 0
+    for shelf in search.SHELVES:
+        search.search(shelf=shelf, q="monet")
+    assert search.similar(db.get_work("cma:1")) is not None
+
+
+class FakeTV:
+    def __init__(self):
+        self.photos = {"MY_PERSONAL": "2020:01:01 00:00:00"}
+        self.mode, self.shown, self.n = "art", "MY_PERSONAL", 0
+
+    def paired(self): return True
+    def state(self): return self.mode
+    def upload(self, jpg, image_date):
+        self.n += 1
+        cid = f"MY_{self.n}"
+        self.photos[cid] = image_date
+        assert Image.open(io.BytesIO(jpg)).size == (3840, 2160)
+        return cid
+    def show(self, cid): self.shown = cid
+    def current(self): return self.shown
+    def my_photos(self): return dict(self.photos)
+    def delete(self, ids):
+        for i in ids:
+            del self.photos[i]
+
+
+@pytest.fixture
+def screen(monkeypatch):
+    monkeypatch.setattr(images, "cached", lambda url, bucket: images.jpeg(Image.new("RGB", (340, 190))))
+    monkeypatch.setattr(config, "KEEP_UPLOADS", 2)
+    return display.Display(FakeTV())
+
+
+def show(screen, id):
+    screen.request(id, "mat", "ivory", 0.5)
+    screen.step()
+
+
+def test_never_interrupts_viewing(screen):
+    add()
+    screen.tv.mode = "tv"
+    show(screen, "cma:1")
+    assert screen.job["state"] == "waiting" and screen.tv.n == 0 and screen.tv.shown == "MY_PERSONAL"
+    screen.tv.mode = "art"
+    screen.step()
+    assert screen.job["state"] == "done" and screen.tv.shown == "MY_1"
+
+
+def test_reuses_uploads_and_only_deletes_its_own(screen):
+    for i in range(1, 6):
+        add(id=f"cma:{i}")
+    show(screen, "cma:1")
+    show(screen, "cma:1")
+    assert screen.tv.n == 1
+    for i in range(2, 6):
+        show(screen, f"cma:{i}")
+    assert set(screen.tv.photos) == {"MY_PERSONAL", "MY_4", "MY_5"}
+
+
+def test_reused_content_id_is_not_deleted(screen):
+    for i in range(1, 4):
+        add(id=f"cma:{i}")
+    show(screen, "cma:1")
+    screen.tv.photos["MY_1"] = "2030:01:01 00:00:00"   # someone's photo now has this id
+    show(screen, "cma:2")
+    show(screen, "cma:3")
+    assert "MY_1" in screen.tv.photos
+
+
+def test_http_api():
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    add(id="cma:2", w=2000, h=3000)
+    with TestClient(app) as client:
+        assert client.get("/").status_code == 200
+        assert client.get("/api/works").json()["total"] == 1
+        assert client.get("/api/works/cma:2").json()["source_label"]
+        assert client.get("/api/works/nope").status_code == 404
+        assert client.post("/api/show", json={"id": "cma:2", "layout": "fill"}).status_code == 422
+        assert client.post("/api/show", json={"id": "cma:2"}).status_code == 409   # not paired
+        client.put("/api/favorites/cma:2")
+        assert len(client.get("/api/favorites").json()["works"]) == 1
+        assert client.put("/api/settings", json={"rotation_hours": 6}).json()["rotation_hours"] == 6

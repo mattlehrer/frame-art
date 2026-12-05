@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Frame Art</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <div class="bar">
+    <h1>Frame Art</h1>
+    <div id="tvstatus" role="status">Checking TV…</div>
+    <button id="pair" hidden>Pair with TV</button>
+  </div>
+  <nav id="tabs">
+    <button data-tab="discover" aria-pressed="true">Discover</button>
+    <button data-tab="favorites">Favorites</button>
+    <button data-tab="history">Recent</button>
+  </nav>
+  <div id="controls">
+    <input id="q" type="search" placeholder="Search artist, title, subject…" aria-label="Search">
+    <div class="row">
+      <select id="type" aria-label="Type">
+        <option value="">All types</option><option value="Painting">Paintings</option>
+        <option value="Print">Prints</option><option value="Drawing">Drawings</option>
+        <option value="Photograph">Photographs</option>
+      </select>
+      <select id="source" aria-label="Museum"><option value="">All museums</option></select>
+      <label><input id="full" type="checkbox"> Fills screen</label>
+      <button id="shuffle">Surprise me</button>
+    </div>
+    <div id="shelves" class="chips"></div>
+  </div>
+  <div id="rotation" hidden>
+    <label>Rotate through favorites
+      <select id="rotate">
+        <option value="0">Off</option><option value="1">Every hour</option>
+        <option value="6">Every 6 hours</option><option value="24">Every day</option>
+        <option value="168">Every week</option>
+      </select>
+    </label>
+  </div>
+</header>
+<main>
+  <p id="note"></p>
+  <ul id="grid"></ul>
+  <button id="more" hidden>Load more</button>
+</main>
+<dialog id="detail">
+  <button id="close" aria-label="Close">×</button>
+  <div class="screen"><img id="preview" alt=""></div>
+  <h2 id="title"></h2>
+  <p id="byline"></p>
+  <div class="row" id="layouts">
+    <button data-layout="mat">On a mat</button>
+    <button data-layout="fill">Fill screen</button>
+    <span id="loss"></span>
+  </div>
+  <div class="chips" id="mats"></div>
+  <label id="posrow">Crop position <input id="pos" type="range" min="0" max="1" step="0.05" value="0.5"></label>
+  <div class="row actions">
+    <button id="show" class="primary">Show on TV</button>
+    <button id="fav">♡ Favorite</button>
+    <a id="page" target="_blank" rel="noopener">Museum page</a>
+  </div>
+  <p id="jobmsg" role="status"></p>
+  <h3 id="morehead">More like this</h3>
+  <ul id="similar"></ul>
+</dialog>
+<script src="/static/app.js"></script>
+</body>
+</html>
