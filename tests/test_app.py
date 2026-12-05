@@ -133,7 +133,9 @@ def test_http_api():
 
     add(id="cma:2", w=2000, h=3000)
     with TestClient(app) as client:
-        assert client.get("/").status_code == 200
+        for path in ("/", "/static/app.js", "/static/style.css"):
+            page = client.get(path)
+            assert page.status_code == 200 and page.headers["cache-control"] == "no-cache"
         assert client.get("/api/works").json()["total"] == 1
         assert client.get("/api/works/cma:2").json()["source_label"]
         assert client.get("/api/works/nope").status_code == 404

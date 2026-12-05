@@ -32,6 +32,15 @@ app = FastAPI(title="Frame Art", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 
+@app.middleware("http")
+async def revalidate_page(request, call_next):
+    """Make browsers check for a new page and script, so a redeploy takes effect at once."""
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
 @app.get("/")
 def home():
     return FileResponse(STATIC / "index.html")
