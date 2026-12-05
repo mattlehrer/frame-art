@@ -4,7 +4,7 @@ A home-network web app for choosing museum art and showing it on a Samsung Frame
 
 ## What it does
 
-- Searches public-domain works from the Cleveland Museum of Art and the Art Institute of Chicago.
+- Searches public-domain works from the Cleveland Museum of Art, the Art Institute of Chicago and the Met.
 - Hides works that would not look good at 3840×2160.
 - Renders the exact picture the TV shows: filling the screen, or on a mat. Nothing is stretched.
 - Waits if someone is watching TV, and only deletes images it uploaded itself.
@@ -37,6 +37,16 @@ There are no logins: anyone who can reach the app can use it. Do not expose it t
 | `KEEP_UPLOADS` | `15` | App uploads kept on the TV |
 | `SYNC_HOURS` | `24` | How often the catalog refreshes |
 | `CACHE_MB` | `1024` | Image cache limit |
+| `MET_SCOPE` | `highlights,Paintings` | What to take from the Met; can add `Drawings`, `Prints`, `Photographs`. Empty turns it off |
+| `MET_PER_SECOND` | `0.5` | Met works checked per second. Faster than about 1 gets refused |
+| `MET_RECHECK_DAYS` | `90` | How long before a Met work is checked again |
+
+## The Met
+
+The Met's API gives one record at a time and no pixel sizes, so the app crawls it in the
+background. The first pass over the default scope takes roughly half a day and resumes after a
+restart. Works appear in search as they are checked. If the museum refuses requests, the
+app waits and tries again later.
 
 ## Fit rules (`app/fit.py`)
 

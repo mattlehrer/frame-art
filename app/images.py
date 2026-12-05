@@ -17,7 +17,7 @@ MATS = {
     "charcoal": (48, 47, 46),
     "black": (14, 14, 14),
 }
-MAX_BYTES = 40 * 1024 * 1024
+MAX_BYTES = 80 * 1024 * 1024
 _slots = threading.Semaphore(4)  # be gentle with the museums
 _session = net.session()
 
@@ -60,7 +60,10 @@ def _trim():
 
 
 def load(data: bytes) -> Image.Image:
-    img = ImageOps.exif_transpose(Image.open(io.BytesIO(data)))
+    opened = Image.open(io.BytesIO(data))
+    # Decode very large JPEGs at reduced size, still at least 4000px each way, to save memory.
+    opened.draft(opened.mode, (4000, 4000))
+    img = ImageOps.exif_transpose(opened)
     profile = img.info.get("icc_profile")
     if profile and img.mode in ("RGB", "CMYK"):
         try:

@@ -29,6 +29,8 @@ CREATE TRIGGER IF NOT EXISTS works_au AFTER UPDATE ON works BEGIN
   INSERT INTO works_fts(rowid, title, artist, tags, medium)
   VALUES (new.rowid, new.title, new.artist, new.tags, new.medium);
 END;
+-- Works already examined in slowly crawled sources, including rejected ones.
+CREATE TABLE IF NOT EXISTS checked (id TEXT PRIMARY KEY, at REAL);
 CREATE TABLE IF NOT EXISTS favorites (work_id TEXT PRIMARY KEY, added REAL);
 CREATE TABLE IF NOT EXISTS history (
   id INTEGER PRIMARY KEY, work_id TEXT, layout TEXT, mat TEXT, pos REAL, shown_at REAL

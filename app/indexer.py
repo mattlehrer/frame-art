@@ -4,10 +4,11 @@ import threading
 import time
 
 from . import config, db, fit, net
-from .sources import SOURCES
+from .sources import SOURCES, met
 
 log = logging.getLogger("indexer")
-status = {"running": False, "source": None, "errors": {}}
+status = {"running": False, "source": None, "errors": {}, "crawl": None}
+BATCH = 20
 
 
 def prepare(raw: dict) -> dict | None:
@@ -29,9 +30,68 @@ def sync_source(name: str):
     db.set_setting(f"synced:{name}", time.time())
 
 
+def _save(works, checked):
+    db.upsert_works(works)
+    with db.connect() as con:
+        con.executemany("INSERT OR REPLACE INTO checked VALUES (?,?)", [(c, time.time()) for c in checked])
+    works.clear()
+    checked.clear()
+
+
+def crawl(name: str, pause=time.sleep):
+    """Work through a one-at-a-time source. Safe to interrupt; it resumes where it was."""
+    source, session = SOURCES[name], net.session()
+    wanted = {f"{name}:{i}": i for i in source.ids(session, config.MET_SCOPE)}
+    cutoff = time.time() - config.MET_RECHECK_DAYS * 86400
+    with db.connect() as con:
+        fresh = {r[0] for r in con.execute("SELECT id FROM checked WHERE at>?", (cutoff,))}
+        gone = [(r[0],) for r in con.execute("SELECT id FROM works WHERE source=?", (name,))
+                if r[0] not in wanted]
+        if wanted:
+            con.executemany("DELETE FROM works WHERE id=?", gone)
+    todo = [key for key in wanted if key not in fresh]
+    progress = {"source": name, "done": len(wanted) - len(todo), "total": len(wanted), "paused": False}
+    status["crawl"] = progress
+    works, checked, wait, failures = [], [], 60, 0
+    i = 0
+    while i < len(todo):
+        key = todo[i]
+        try:
+            raw = source.fetch(session, wanted[key])
+        except met.Unavailable as e:
+            # Back off and respect the refusal; give up on one work after a few tries.
+            _save(works, checked)
+            failures += 1
+            progress["paused"] = True
+            log.warning("%s unavailable (%s), waiting %ds", name, e, wait)
+            pause(wait)
+            wait = min(wait * 2, 3600)
+            if failures >= 3:
+                i, failures = i + 1, 0
+            continue
+        progress["paused"] = False
+        wait, failures = 60, 0
+        work = prepare(raw) if raw else None
+        if work:
+            works.append(work)
+        else:
+            with db.connect() as con:  # no longer suitable
+                con.execute("DELETE FROM works WHERE id=?", (key,))
+        checked.append(key)
+        i += 1
+        progress["done"] += 1
+        if len(checked) >= BATCH:
+            _save(works, checked)
+        pause(1 / config.MET_PER_SECOND)
+    _save(works, checked)
+    db.set_setting(f"synced:{name}", time.time())
+
+
 def sync_due():
     status["running"] = True
-    for name in SOURCES:
+    for name, source in SOURCES.items():
+        if getattr(source, "INCREMENTAL", False):
+            continue
         if time.time() - float(db.get_setting(f"synced:{name}", 0)) < config.SYNC_HOURS * 3600:
             continue
         try:
@@ -49,5 +109,22 @@ def _loop():
         time.sleep(900)
 
 
+def _crawl_loop(name):
+    while True:
+        if time.time() - float(db.get_setting(f"synced:{name}", 0)) >= config.SYNC_HOURS * 3600:
+            try:
+                crawl(name)
+                status["errors"].pop(name, None)
+            except Exception as e:
+                log.exception("crawl failed for %s", name)
+                status["errors"][name] = str(e)[:200]
+            status["crawl"] = None
+        time.sleep(900)
+
+
 def start():
     threading.Thread(target=_loop, daemon=True, name="indexer").start()
+    # Crawls take hours, so they get their own thread and don't hold up the others.
+    for name, source in SOURCES.items():
+        if getattr(source, "INCREMENTAL", False) and config.MET_SCOPE:
+            threading.Thread(target=_crawl_loop, args=(name,), daemon=True, name=f"crawl-{name}").start()

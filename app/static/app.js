@@ -102,6 +102,8 @@ async function poll() {
     let text = TV_TEXT[s.tv] || s.tv;
     if (s.last_shown) text += ` · last: ${s.last_shown.title}`;
     if (s.index.running) text += ` · indexing (${s.index.count.toLocaleString()} works)`;
+    const c = s.index.crawl;
+    if (c) text += ` · adding the Met ${Math.floor((100 * c.done) / (c.total || 1))}%${c.paused ? " (paused)" : ""}`;
     $("tvstatus").textContent = text;
     $("pair").hidden = s.paired;
     if (state.work && s.job.work_id === state.work.id) $("jobmsg").textContent = s.job.message;

@@ -142,3 +142,85 @@ def test_http_api():
         client.put("/api/favorites/cma:2")
         assert len(client.get("/api/favorites").json()["works"]) == 1
         assert client.put("/api/settings", json={"rotation_hours": 6}).json()["rotation_hours"] == 6
+
+
+def met_record(**extra):
+    return {"objectID": 1, "isPublicDomain": True, "primaryImage": "https://x/a.jpg",
+            "classification": "Paintings", "title": "Cypresses", "tags": [{"term": "Trees"}], **extra}
+
+
+def test_met_types_and_parsing():
+    from app.sources import met
+
+    assert met.kind(met_record()) == "Painting"
+    assert met.kind(met_record(classification="", objectName="Drawing")) == "Drawing"
+    assert met.kind(met_record(classification="Ceramics")) is None
+    assert indexer.prepare(met.parse(met_record(), (4000, 3184)))["fit"] == "mat"
+
+
+def test_met_search_splits_large_queries():
+    from app.sources import met
+
+    objects = range(25_000)   # object i is dated year i % 2000
+
+    class Session:
+        def get(self, url, params, **kw):
+            hits = [i for i in objects if params["dateBegin"] <= i % 2000 <= params["dateEnd"]]
+            assert params["offset"] + params["limit"] <= met.SEARCH_CAP
+            page = hits[params["offset"]:params["offset"] + params["limit"]]
+
+            class R:
+                status_code = 200
+                def json(self): return {"total": len(hits), "objectIDs": page}
+            return R()
+
+    assert sorted(met.ids(Session(), ["Paintings"])) == list(objects)
+
+
+def test_crawl_resumes_backs_off_and_drops_missing(monkeypatch):
+    from app.sources import met
+
+    fetched, waits, failed = [], [], []
+    wanted = [1, 2, 3]
+    monkeypatch.setattr(met, "ids", lambda session, scope: wanted)
+
+    def fetch(session, i):
+        if i == 2 and not failed:
+            failed.append(i)
+            raise met.Unavailable("HTTP 403")
+        fetched.append(i)
+        return None if i == 3 else met.parse(met_record(objectID=i), (4000, 3000))
+
+    monkeypatch.setattr(met, "fetch", fetch)
+    indexer.crawl("met", pause=waits.append)
+    assert fetched == [1, 2, 3] and 60 in waits
+    assert search.search(source="met")["total"] == 2
+
+    indexer.crawl("met", pause=waits.append)      # nothing to redo
+    assert fetched == [1, 2, 3]
+    wanted.remove(1)
+    indexer.crawl("met", pause=waits.append)      # withdrawn by the museum
+    assert search.search(source="met")["total"] == 1
+
+
+def test_met_listing_survives_a_timeout(monkeypatch):
+    import requests
+
+    from app.sources import met
+
+    waits, calls = [], []
+    monkeypatch.setattr(met.time, "sleep", waits.append)
+
+    class Session:
+        def get(self, url, **kw):
+            calls.append(url)
+            if len(calls) == 1:
+                raise requests.ReadTimeout("slow")
+
+            class R:
+                status_code = 200
+                def json(self): return {"total": 2, "objectIDs": [7, 8]}
+            return R()
+
+    assert met.ids(Session(), ["highlights"]) == [7, 8]
+    assert waits == [30]
