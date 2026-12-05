@@ -5,10 +5,12 @@ record, and the first bytes of its image to read the dimensions. The indexer the
 crawls this source slowly and remembers what it has already checked.
 """
 import logging
-import time
 
 import requests
 from PIL import ImageFile
+
+from .common import Unavailable, retry
+from .common import get as _get
 
 log = logging.getLogger("met")
 NAME, LABEL = "met", "The Met"
@@ -17,27 +19,7 @@ API = "https://collectionapi.metmuseum.org/public/collection"
 SEARCH_CAP = 10_000  # only this many results of one query can be paged through
 MAX_FILE = 80 * 1024 * 1024
 MAX_PIXELS = 150_000_000
-RETRY_WAITS = (30, 120, 300)  # seconds
 TYPES = (("paint", "Painting"), ("print", "Print"), ("drawing", "Drawing"), ("photograph", "Photograph"))
-
-
-class Unavailable(Exception):
-    """The museum refused or failed. Wait and try again later."""
-
-
-def _get(session, url, **kwargs):
-    """Returns None when the thing does not exist."""
-    try:
-        r = session.get(url, timeout=60, **kwargs)
-    except requests.RequestException as e:
-        raise Unavailable(str(e)) from e
-    if r.status_code == 404:
-        r.close()
-        return None
-    if r.status_code >= 300:
-        r.close()
-        raise Unavailable(f"HTTP {r.status_code}")
-    return r
 
 
 def _json(response):
@@ -48,18 +30,10 @@ def _json(response):
 
 
 def _page(session, params):
-    """One page of search results. Slow or refused requests are retried after a wait."""
-    for wait in (*RETRY_WAITS, None):
-        try:
-            r = _get(session, f"{API}/v1.1/search", params=params)
-            if r is None:
-                raise Unavailable("search is missing")
-            return _json(r)
-        except Unavailable as e:
-            if wait is None:
-                raise
-            log.warning("search unavailable (%s), retrying in %ds", e, wait)
-            time.sleep(wait)
+    r = _get(session, f"{API}/v1.1/search", params=params)
+    if r is None:
+        raise Unavailable("search is missing")
+    return _json(r)
 
 
 def _search(session, params, begin=-8000, end=2100):
@@ -67,7 +41,7 @@ def _search(session, params, begin=-8000, end=2100):
     query = {**params, "hasImages": "true", "dateBegin": begin, "dateEnd": end, "limit": 500}
     ids, offset = [], 0
     while True:
-        data = _page(session, {**query, "offset": offset})
+        data = retry(lambda: _page(session, {**query, "offset": offset}))
         total = data.get("total", 0)
         if offset == 0 and total > SEARCH_CAP:
             if end > begin:

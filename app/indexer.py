@@ -4,10 +4,11 @@ import threading
 import time
 
 from . import config, db, fit, net
-from .sources import SOURCES, met
+from .sources import SOURCES
+from .sources.common import Unavailable
 
 log = logging.getLogger("indexer")
-status = {"running": False, "source": None, "errors": {}, "crawl": None}
+status = {"running": False, "source": None, "errors": {}, "crawls": {}}
 BATCH = 20
 
 
@@ -41,8 +42,11 @@ def _save(works, checked):
 def crawl(name: str, pause=time.sleep):
     """Work through a one-at-a-time source. Safe to interrupt; it resumes where it was."""
     source, session = SOURCES[name], net.session()
-    wanted = {f"{name}:{i}": i for i in source.ids(session, config.MET_SCOPE)}
-    cutoff = time.time() - config.MET_RECHECK_DAYS * 86400
+    scope, rate = getattr(config, f"{name.upper()}_SCOPE"), getattr(config, f"{name.upper()}_PER_SECOND")
+    # Listing can take a while, so say we are busy before it starts.
+    progress = status["crawls"][name] = {"label": source.LABEL, "done": 0, "total": 0, "paused": False}
+    wanted = {f"{name}:{i}": i for i in source.ids(session, scope)}
+    cutoff = time.time() - config.RECHECK_DAYS * 86400
     with db.connect() as con:
         fresh = {r[0] for r in con.execute("SELECT id FROM checked WHERE at>?", (cutoff,))}
         gone = [(r[0],) for r in con.execute("SELECT id FROM works WHERE source=?", (name,))
@@ -50,15 +54,14 @@ def crawl(name: str, pause=time.sleep):
         if wanted:
             con.executemany("DELETE FROM works WHERE id=?", gone)
     todo = [key for key in wanted if key not in fresh]
-    progress = {"source": name, "done": len(wanted) - len(todo), "total": len(wanted), "paused": False}
-    status["crawl"] = progress
+    progress.update(done=len(wanted) - len(todo), total=len(wanted))
     works, checked, wait, failures = [], [], 60, 0
     i = 0
     while i < len(todo):
         key = todo[i]
         try:
             raw = source.fetch(session, wanted[key])
-        except met.Unavailable as e:
+        except Unavailable as e:
             # Back off and respect the refusal; give up on one work after a few tries.
             _save(works, checked)
             failures += 1
@@ -82,7 +85,7 @@ def crawl(name: str, pause=time.sleep):
         progress["done"] += 1
         if len(checked) >= BATCH:
             _save(works, checked)
-        pause(1 / config.MET_PER_SECOND)
+        pause(1 / rate)
     _save(works, checked)
     db.set_setting(f"synced:{name}", time.time())
 
@@ -118,7 +121,7 @@ def _crawl_loop(name):
             except Exception as e:
                 log.exception("crawl failed for %s", name)
                 status["errors"][name] = str(e)[:200]
-            status["crawl"] = None
+            status["crawls"].pop(name, None)
         time.sleep(900)
 
 
@@ -126,5 +129,5 @@ def start():
     threading.Thread(target=_loop, daemon=True, name="indexer").start()
     # Crawls take hours, so they get their own thread and don't hold up the others.
     for name, source in SOURCES.items():
-        if getattr(source, "INCREMENTAL", False) and config.MET_SCOPE:
+        if getattr(source, "INCREMENTAL", False) and getattr(config, f"{name.upper()}_SCOPE"):
             threading.Thread(target=_crawl_loop, args=(name,), daemon=True, name=f"crawl-{name}").start()

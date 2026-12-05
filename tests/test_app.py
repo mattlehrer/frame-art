@@ -206,10 +206,10 @@ def test_crawl_resumes_backs_off_and_drops_missing(monkeypatch):
 def test_met_listing_survives_a_timeout(monkeypatch):
     import requests
 
-    from app.sources import met
+    from app.sources import common, met
 
     waits, calls = [], []
-    monkeypatch.setattr(met.time, "sleep", waits.append)
+    monkeypatch.setattr(common.time, "sleep", waits.append)
 
     class Session:
         def get(self, url, **kw):

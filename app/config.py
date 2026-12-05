@@ -10,7 +10,11 @@ CACHE_MB = int(os.environ.get("CACHE_MB", "1024"))
 # What to take from the Met: "highlights" and/or Paintings, Drawings, Prints, Photographs.
 MET_SCOPE = [s.strip() for s in os.environ.get("MET_SCOPE", "highlights,Paintings").split(",") if s.strip()]
 MET_PER_SECOND = max(0.1, float(os.environ.get("MET_PER_SECOND", "0.5")))  # works checked
-MET_RECHECK_DAYS = float(os.environ.get("MET_RECHECK_DAYS", "90"))
+# Rijksmuseum: "paintings", "top" (their Top 1000) and/or "drawings".
+RIJKS_SCOPE = [s.strip() for s in os.environ.get("RIJKS_SCOPE", "top,paintings").split(",") if s.strip()]
+RIJKS_PER_SECOND = max(0.1, float(os.environ.get("RIJKS_PER_SECOND", "3")))
+# How long before a crawled work is checked again.
+RECHECK_DAYS = float(os.environ.get("RECHECK_DAYS", "90"))
 # Set to 0 to run without background threads (tests).
 BACKGROUND = os.environ.get("BACKGROUND", "1") == "1"
 # Identifies the app to museum APIs. Deliberately generic.

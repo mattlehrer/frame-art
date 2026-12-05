@@ -8,6 +8,7 @@ h1, h2 { font-family: ui-serif, Georgia, serif; font-weight:500; margin:0; }
 h1 { font-size:1.6rem; } h2 { font-size:1.35rem; margin-top:12px; }
 .bar, .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
 .bar h1 { margin-right:auto; }
+#tvstatus { max-width:100%; }
 #tvstatus, #byline, #note, #loss, #jobmsg { color:var(--dim); font-size:.9rem; }
 button, select, input[type=search] { font:inherit; color:inherit; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:8px 12px; }
 button { cursor:pointer; }
