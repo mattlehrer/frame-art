@@ -1,7 +1,7 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const state = { tab: "discover", shelf: "", artist: "", seed: 1 + Math.floor(Math.random() * 1e6), offset: 0, run: 0,
-  work: null, layout: "mat", mat: localStorage.getItem("mat") || "ivory", pos: 0.5 };
+  work: null, ids: [], at: 0, fromGrid: false, opening: 0, layout: "mat", mat: localStorage.getItem("mat") || "ivory", pos: 0.5 };
 const TV_TEXT = { art: "TV in art mode", tv: "TV is being watched", on: "TV on", standby: "TV in standby",
   off: "TV off", unreachable: "TV unreachable", unpaired: "TV not paired", unknown: "Checking TV…" };
 
@@ -29,7 +29,8 @@ function card(w) {
   title.textContent = w.title;
   sub.textContent = [w.artist, w.date_text].filter(Boolean).join(", ") || w.type;
   btn.append(box, title, sub);
-  btn.onclick = () => open(w.id);
+  li.dataset.id = w.id;
+  btn.onclick = () => browse(li);
   li.append(btn);
   return li;
 }
@@ -98,8 +99,38 @@ function showArtist(name) {
   load();
 }
 
+const idsIn = (list) => Array.from(list.children, (li) => li.dataset.id);
+
+// Open a card, remembering its neighbours for the arrow keys. They are copied now because
+// "More like this" is replaced by each work, and Favorites reloads when one is removed.
+function browse(li) {
+  const list = li.parentElement;
+  Object.assign(state, { ids: idsIn(list), at: Array.prototype.indexOf.call(list.children, li), fromGrid: list === $("grid") });
+  open(li.dataset.id);
+}
+
+async function step(by) {
+  const at = state.at + by;
+  if (at < 0) return;
+  if (at >= state.ids.length) {
+    // Past the last loaded card: fetch the next page of the grid, if there is one.
+    if (!state.fromGrid || $("more").hidden || $("more").disabled) return;
+    const ids = state.ids;
+    $("more").disabled = true;
+    await load(false);
+    $("more").disabled = false;
+    if (state.ids !== ids || !$("detail").open) return; // moved on while it loaded
+    state.ids = idsIn($("grid"));
+    if (at >= state.ids.length) return;
+  }
+  state.at = at;
+  open(state.ids[at]);
+}
+
 async function open(id) {
+  const opening = ++state.opening;
   const w = await api(`/api/works/${encodeURIComponent(id)}`);
+  if (opening !== state.opening) return; // another work was picked, or the dialog was closed
   Object.assign(state, { work: w, layout: w.fit === "full" ? "fill" : "mat", pos: 0.5 });
   $("pos").value = 0.5;
   $("title").textContent = w.title;
@@ -159,6 +190,22 @@ $("tabs").onclick = (e) => {
   load();
 };
 $("close").onclick = () => $("detail").close();
+$("detail").onclose = () => state.opening++;
+// A click on the backdrop targets the dialog itself, as does one on its padding, so check where it was.
+// The press must start outside too, or releasing a drag there would close it.
+const outside = (e) => {
+  const r = $("detail").getBoundingClientRect();
+  return e.target === $("detail") && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom);
+};
+let pressedOutside = false;
+$("detail").onpointerdown = (e) => { pressedOutside = outside(e); };
+$("detail").onclick = (e) => { if (pressedOutside && outside(e)) $("detail").close(); };
+$("detail").onkeydown = (e) => {
+  const by = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+  if (!by || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.target === $("pos")) return; // the slider needs its arrows
+  e.preventDefault();
+  step(by);
+};
 $("layouts").onclick = (e) => { if (e.target.dataset.layout) { state.layout = e.target.dataset.layout; updatePreview(); } };
 $("pos").onchange = () => { state.pos = Number($("pos").value); updatePreview(); };
 $("show").onclick = async () => {
