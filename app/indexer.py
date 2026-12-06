@@ -95,7 +95,8 @@ def sync_due():
     for name, source in SOURCES.items():
         if getattr(source, "INCREMENTAL", False):
             continue
-        if time.time() - float(db.get_setting(f"synced:{name}", 0)) < config.SYNC_HOURS * 3600:
+        hours = getattr(source, "SYNC_HOURS", config.SYNC_HOURS)  # some catalogs are big
+        if time.time() - float(db.get_setting(f"synced:{name}", 0)) < hours * 3600:
             continue
         try:
             sync_source(name)

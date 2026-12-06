@@ -4,7 +4,7 @@ A home-network web app for choosing museum art and showing it on a Samsung Frame
 
 ## What it does
 
-- Searches public-domain works from the Cleveland Museum of Art, the Art Institute of Chicago, the Met and the Rijksmuseum.
+- Searches public-domain works from the Cleveland Museum of Art, the Art Institute of Chicago, the Met, the Rijksmuseum, the National Gallery of Art (Washington) and SMK (National Gallery of Denmark).
 - Hides works that would not look good at 3840×2160.
 - Renders the exact picture the TV shows: filling the screen, or on a mat. Nothing is stretched.
 - Waits if someone is watching TV, and only deletes images it uploaded itself.
@@ -100,6 +100,13 @@ app waits and tries again later.
 
 Records come in bulk from the museum's harvesting service, and each image's size is checked
 once, so the first pass takes under an hour. Some titles are only available in Dutch.
+
+## The National Gallery of Art and SMK
+
+Both are plain catalog syncs, with no slow crawl. The NGA publishes its catalog as CSV files on
+GitHub (about 190 MB), so it refreshes weekly and the first sync takes a few minutes. Only
+works the NGA marks open access are used. SMK is read from its search API, public domain
+works only; some titles are only available in Danish.
 
 ## Fit rules (`app/fit.py`)
 
