@@ -5,7 +5,7 @@ import threading
 import time
 from datetime import datetime
 
-from . import config, db, images
+from . import config, db, images, schedule
 
 log = logging.getLogger("display")
 RETRY_SECONDS = 30
@@ -103,6 +103,7 @@ class Display:
             con.execute("UPDATE uploads SET used_at=? WHERE content_id=?", (time.time(), content_id))
             con.execute("INSERT INTO history (work_id,layout,mat,pos,shown_at) VALUES (?,?,?,?,?)",
                         (work["id"], req["layout"], req["mat"], req["pos"], time.time()))
+            con.execute("DELETE FROM queue WHERE work_id=?", (work["id"],))
 
     def _already_uploaded(self, key):
         with db.connect() as con:
@@ -136,36 +137,79 @@ class Display:
             con.executemany("DELETE FROM uploads WHERE content_id=?", [(c,) for c in forget])
 
     def rotate(self):
-        plan = rotation_plan()
-        if not plan["hours"] or self.pending or not self.tv.paired() or not plan["upcoming"]:
+        cfg = schedule.load()
+        if not cfg.enabled or self.pending or not self.tv.paired():
             return
-        if time.time() < plan["next_at"]:
+        plan = rotation_plan(roll=True)
+        if not plan["upcoming"] or not plan["due"]:
             return
         if self.tv.state() != "art":
             log.info("rotation is due but the TV is not in art mode")
             return
         work = db.get_work(plan["upcoming"][0])
         log.info("rotating to %s", work["id"])
-        self.request(work["id"], "fill" if work["fit"] == "full" else "mat", "ivory", 0.5)
+        self.request(work["id"], *rotation_look(work))
 
 
-def rotation_plan(limit=12):
-    """What rotation does next. Favorites are shown in the order they were added, one after another
-    and starting over at the end, so the upcoming list is exact rather than a guess."""
-    hours = float(db.get_setting("rotation_hours", 0))
+def rotation_look(work, prefs=None):
+    """How rotation shows a work: what was chosen for it, else the usual: fill if it fits, else a mat."""
+    p = prefs if prefs is not None else db.get_prefs([work["id"]]).get(work["id"], {})
+    layout = p.get("layout") or ("fill" if work["fit"] == "full" else "mat")
+    if layout == "fill" and not work["can_fill"]:
+        layout = "mat"
+    mat = p.get("mat") if p.get("mat") in images.MATS else "ivory"
+    pos = p["pos"] if p.get("pos") is not None else 0.5
+    return layout, mat, pos
+
+
+def _rank(seed, work_id):
+    return hashlib.sha1(f"{seed}:{work_id}".encode()).hexdigest()
+
+
+def rotation_plan(roll=False, now=None):
+    """What rotation does next, and in what order, for every favorite still in play.
+
+    sequence: favorites in the order they were added, carrying on from the last one shown.
+    shuffle: a random order that shows every favorite once before any comes round again.
+    stale: whatever has been on screen longest ago, or never.
+    Works moved to the front by hand come first. `roll` lets a finished shuffle lap be recorded."""
+    now = now or time.time()
+    cfg = schedule.load()
     with db.connect() as con:
         favorites = [r[0] for r in con.execute(
-            "SELECT f.work_id FROM favorites f JOIN works w ON w.id=f.work_id ORDER BY f.added, f.work_id")]
+            "SELECT f.work_id FROM favorites f JOIN works w ON w.id=f.work_id "
+            "LEFT JOIN rotation_prefs p ON p.work_id=f.work_id WHERE COALESCE(p.excluded,0)=0 "
+            "ORDER BY f.added, f.work_id")]
         last = con.execute("SELECT work_id, shown_at FROM history ORDER BY id DESC LIMIT 1").fetchone()
+        queued = [r[0] for r in con.execute("SELECT work_id FROM queue ORDER BY pos")]
+        shown = dict(con.execute("SELECT work_id, max(shown_at) FROM history GROUP BY work_id").fetchall())
+    if cfg.order == "shuffle":
+        seed, began = int(db.get_setting("shuffle_seed", 1)), float(db.get_setting("shuffle_began", 0))
+        left = [w for w in favorites if shown.get(w, -1) < began]
+        if favorites and not left:  # every favorite has had its turn: start a new lap
+            seed, began, left = seed + 1, now, list(favorites)
+            if roll:
+                db.set_setting("shuffle_seed", seed)
+                db.set_setting("shuffle_began", began)
+        order = sorted(left, key=lambda w: _rank(seed, w))
+        order += [w for w in sorted(favorites, key=lambda w: _rank(seed + 1, w)) if w not in left]
+    elif cfg.order == "stale":
+        order = sorted(favorites, key=lambda w: shown.get(w, 0))  # ties keep the order they were added
+    else:
         # Carry on from the last favorite shown, even if someone showed something else in between.
-        marks = ",".join("?" * len(favorites))
-        last_fav = con.execute(
-            f"SELECT work_id FROM history WHERE work_id IN ({marks}) ORDER BY id DESC LIMIT 1",
-            favorites).fetchone() if favorites else None
-    start = favorites.index(last_fav[0]) + 1 if last_fav else 0
-    order = favorites[start:] + favorites[:start]
+        done = [w for w in favorites if w in shown]
+        last_fav = max(done, key=lambda w: shown[w]) if done else None
+        start = favorites.index(last_fav) + 1 if last_fav else 0
+        order = favorites[start:] + favorites[:start]
     if last and order and order[0] == last["work_id"]:
-        order = order[1:]  # never "change" to what is already showing
+        order = order[1:] + order[:1][:len(order) - 1]  # never "change" to what is already showing
+    here = set(order)
+    order = [w for w in queued if w in here] + [w for w in order if w not in set(queued)]
     since = max(last["shown_at"] if last else 0, float(db.get_setting("rotation_set", 0)))
-    return {"hours": hours, "since": since, "next_at": since + hours * 3600,
-            "upcoming": order[:limit], "favorites": len(favorites)}
+    prefs = db.get_prefs([last["work_id"]]) if last else {}
+    hold = (prefs.get(last["work_id"]) or {}).get("hold_hours") if last else None
+    next_at = schedule.next_change(cfg, since, hold) if cfg.enabled else None
+    # When it will really happen: not before it is due, and not outside the allowed hours.
+    due_at = schedule.opening(cfg, max(next_at, now)) if next_at else None
+    return {"cfg": cfg, "since": since, "next_at": due_at, "due": bool(next_at and due_at and due_at <= now),
+            "upcoming": order, "favorites": len(favorites)}

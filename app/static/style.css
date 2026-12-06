@@ -42,3 +42,33 @@ a { color:var(--accent); }
 .link { background:none; border:0; padding:0; color:var(--accent); text-decoration:underline; }
 #artist { margin-top:10px; border-radius:999px; }
 #similar { grid-template-columns:repeat(auto-fill, minmax(130px, 1fr)); }
+#look-close { position:sticky; top:0; float:right; z-index:2; font-size:1.3rem; line-height:1; margin:0 0 8px 8px; }
+#look-layouts, #look-mats { margin-top:12px; }
+.line { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin:10px 0; }
+.line input[type=number], .line input[type=time], #sch-newtime { font:inherit; color:inherit; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:7px 10px; }
+#sch-every { width:6em; }
+.panel { border:1px solid var(--line); border-radius:10px; padding:8px 14px; margin:14px 0; background:var(--panel); }
+.panel summary { cursor:pointer; font-weight:500; }
+#sch-msg, .dim { color:var(--dim); font-size:.9rem; }
+#sch-timelist { padding:0; }
+h3 { font-weight:500; margin:18px 0 8px; }
+#queue, #leftoutlist { display:grid; gap:8px; }
+.qrow { display:flex; align-items:center; gap:12px; padding:8px; border:1px solid var(--line); border-radius:8px; background:var(--panel); flex-wrap:wrap; }
+.qrow[draggable=true] { cursor:grab; }
+.qrow.dragging { opacity:.4; }
+.qrow img { width:72px; height:54px; object-fit:contain; flex:none; background:var(--bg); border-radius:4px; }
+.qtext { flex:1 1 200px; min-width:0; }
+.qtext strong, .qtext small { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.qtext small, .qwhen { color:var(--dim); }
+.qwhen { white-space:nowrap; font-size:.9rem; }
+.qact { display:flex; gap:6px; flex-wrap:wrap; }
+.qact button, .qrow > button { padding:4px 10px; font-size:.9rem; }
+#leftout { margin-top:18px; }
+#leftout summary { cursor:pointer; color:var(--dim); margin-bottom:8px; }
+#sch-summary { color:var(--dim); font-weight:400; margin-left:6px; }
+.menu { position:relative; }
+.menu summary { list-style:none; cursor:pointer; padding:2px 12px; border:1px solid var(--line); border-radius:8px; font-size:1.1rem; line-height:1.4; }
+.menu summary::-webkit-details-marker { display:none; }
+.menuitems { position:absolute; right:0; top:calc(100% + 4px); z-index:5; display:grid; min-width:210px; padding:4px; background:var(--panel); border:1px solid var(--line); border-radius:8px; box-shadow:0 6px 20px rgb(0 0 0 / .3); }
+.menuitems button { text-align:left; border:0; background:none; }
+.menuitems button:hover:not(:disabled) { background:var(--bg); }

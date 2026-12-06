@@ -39,6 +39,13 @@ CREATE TABLE IF NOT EXISTS history (
 CREATE TABLE IF NOT EXISTS uploads (
   content_id TEXT PRIMARY KEY, image_date TEXT, render_key TEXT, used_at REAL
 );
+-- Works to show next, in this order, ahead of what the rotation order would pick. Rows go as they are shown.
+CREATE TABLE IF NOT EXISTS queue (work_id TEXT PRIMARY KEY, pos INTEGER NOT NULL);
+-- How rotation shows one work. Empty columns mean the usual choice; excluded works are skipped.
+CREATE TABLE IF NOT EXISTS rotation_prefs (
+  work_id TEXT PRIMARY KEY, layout TEXT, mat TEXT, pos REAL, hold_hours REAL,
+  excluded INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
 """
 
@@ -80,6 +87,13 @@ def get_work(work_id):
     with connect() as con:
         row = con.execute("SELECT * FROM works WHERE id=?", (work_id,)).fetchone()
     return dict(row) if row else None
+
+
+def get_prefs(ids):
+    ids = list(ids)
+    with connect() as con:
+        rows = con.execute("SELECT * FROM rotation_prefs WHERE work_id IN (%s)" % ",".join("?" * len(ids)), ids)
+        return {r["work_id"]: dict(r) for r in rows}
 
 
 COLUMNS = (

@@ -12,7 +12,10 @@ async function api(path, options = {}) {
   }
   const r = await fetch(path, options);
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Something went wrong.");
+  if (!r.ok) {
+    const d = Array.isArray(data.detail) ? data.detail[0]?.msg?.replace(/^Value error, /, "") : data.detail;
+    throw new Error(typeof d === "string" ? d : "Something went wrong.");
+  }
   return data;
 }
 
@@ -40,8 +43,13 @@ async function load(reset = true) {
   if (reset) state.offset = 0;
   const discover = state.tab === "discover";
   $("controls").hidden = !discover;
-  $("rotation").hidden = state.tab !== "favorites";
   $("schedule").hidden = state.tab !== "schedule";
+  $("grid").hidden = state.tab === "schedule";
+  if (state.tab === "schedule") {
+    $("more").hidden = true;
+    $("note").textContent = "";
+    return renderSchedule();
+  }
   $("artist").hidden = !state.artist;
   $("artist").textContent = `${state.artist} ×`;
   $("artist").setAttribute("aria-label", `Stop showing only ${state.artist}`);
@@ -54,7 +62,6 @@ async function load(reset = true) {
     } else {
       data = await api(`/api/${state.tab}`);
     }
-    if (state.tab === "schedule") data = showSchedule(data);
   } catch (e) {
     $("note").textContent = e.message;
     return;
@@ -65,34 +72,299 @@ async function load(reset = true) {
   state.offset += data.works.length;
   const total = data.total ?? data.works.length;
   $("more").hidden = !discover || state.offset >= total || !data.works.length;
-  $("note").textContent = state.tab === "schedule" ? (total ? "Coming up" : "") : total ? `${total.toLocaleString()} works` : {
+  $("note").textContent = total ? `${total.toLocaleString()} works` : {
     discover: "Nothing found. The catalog may still be loading.",
     favorites: "No favorites yet. Open a work and tap Favorite.",
-    schedule: "",
     history: "Nothing has been shown yet." }[state.tab];
 }
 
+// ---- Schedule tab ----
 const WHEN = new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
-const EVERY = (h) => (h === 1 ? "every hour" : h === 24 ? "every day" : h === 168 ? "every week" : `every ${h} hours`);
+const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const LAYOUT_TEXT = { mat: "On a mat", fill: "Fill screen" };
 
-// The Schedule tab: when the next change is and the works lined up after it.
-function showSchedule(s) {
-  const at = (t) => (t * 1000 >= Date.now() ? WHEN.format(new Date(t * 1000))
-    : s.tv === "art" ? "any moment now" : "as soon as the TV is in art mode");
-  let next;
-  if (!s.favorites) next = "Rotation has nothing to show. Add some favorites first.";
-  else if (!s.enabled) next = "Rotation is off. Turn it on from the Favorites tab.";
-  else if (!s.upcoming.length) next = "Rotation has nothing new to change to: the only favorite is already showing.";
-  else {
-    next = `Changing ${EVERY(s.hours)}. Next change: ${at(s.next_at)}.`;
-    if (s.due && s.tv !== "art") next += ` It's due, but the TV isn't in art mode (${TV_TEXT[s.tv] || s.tv}).`;
-    else if (s.due && s.waiting) next += " Another request is still waiting to be shown.";
-  }
-  $("next").textContent = next;
-  $("nowshowing").textContent = s.now ? `On the TV now: ${s.now.title}${s.now.artist ? `, ${s.now.artist}` : ""}` : "";
-  const works = s.upcoming.map((w) => ({ ...w, date_text: s.enabled ? at(w.at) : "", artist: "" }));
-  return { works, total: works.length };
+const make = (tag, cls, text) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+};
+
+function hours(h) {
+  if (h < 1) return `${Math.round(h * 60)} min`;
+  if (h % 24 === 0) return h === 24 ? "1 day" : `${h / 24} days`;
+  return `${+h.toFixed(2)} h`;
 }
+
+function relative(t) {
+  const m = Math.round((t * 1000 - Date.now()) / 60000);
+  if (m < 1) return "in under a minute";
+  if (m < 60) return `in ${m} min`;
+  if (m < 48 * 60) return `in ${Math.floor(m / 60)} h ${m % 60} min`;
+  return `in ${Math.round(m / 1440)} days`;
+}
+
+function at(t, s) {
+  if (!t) return "";
+  if (t * 1000 >= Date.now()) return `${WHEN.format(new Date(t * 1000))} (${relative(t)})`;
+  return s.tv === "art" ? "any moment now" : "as soon as the TV is in art mode";
+}
+
+function headline(s) {
+  const c = s.config;
+  if (!s.favorites) return "Rotation has nothing to show. Add some favorites first.";
+  if (!c.enabled) return "Rotation is off. Turn it on under Rules.";
+  if (!s.upcoming.length) return "Rotation has nothing new to change to: the only favorite in play is already showing.";
+  if (!s.next_at) return "No change time falls inside the allowed hours. Adjust the rules.";
+  let text = `Next change: ${at(s.next_at, s)}.`;
+  if (s.due && s.tv !== "art") text += ` It's due, but the TV isn't in art mode (${TV_TEXT[s.tv] || s.tv}).`;
+  else if (s.due && s.waiting) text += " Another request is still waiting to be shown.";
+  return text;
+}
+
+function summary(c) {
+  if (!c.enabled) return "· off";
+  const parts = [c.mode === "times" ? `at ${c.times.join(", ")}` : `every ${hours(c.every)}`,
+    { sequence: "in order", shuffle: "shuffled", stale: "longest since shown first" }[c.order]];
+  if (c.window) {
+    const days = c.days.length === 7 ? "" : c.days.join() === "0,1,2,3,4" ? "weekdays"
+      : c.days.join() === "5,6" ? "weekends" : c.days.map((d) => DAYS[d]).join(" ");
+    parts.push(`${c.start}–${c.end}${days ? ` ${days}` : ""}`);
+  }
+  return `· ${parts.join(" · ")}`;
+}
+
+function lookText(w) {
+  const { layout, mat } = w.shows;
+  const parts = [layout === "fill" ? LAYOUT_TEXT.fill : `${LAYOUT_TEXT.mat}, ${mat}`];
+  if (w.hold_hours) parts.push(`stays ${hours(w.hold_hours)}`);
+  return parts.join(" · ");
+}
+
+function fillRules(c) {
+  state.cfg = c;
+  $("sch-on").checked = c.enabled;
+  $("sch-mode").value = c.mode;
+  const unit = c.every < 1 ? 1 : c.every % 24 === 0 ? 1440 : 60;
+  $("sch-unit").value = String(unit);
+  $("sch-every").value = +(c.every * 60 / unit).toFixed(2);
+  const preset = [...$("sch-preset").options].find((o) => Number(o.value) === c.every);
+  $("sch-preset").value = preset && !state.customEvery ? preset.value : "custom";
+  $("sch-order").value = c.order;
+  $("sch-window").checked = c.window;
+  $("sch-start").value = c.start;
+  $("sch-end").value = c.end;
+  $("sch-timelist").replaceChildren(...c.times.map((t) => {
+    const b = make("button", "", `${t} ×`);
+    b.setAttribute("aria-label", `Remove ${t}`);
+    b.onclick = () => saveRules({ times: c.times.filter((x) => x !== t) });
+    return b;
+  }));
+  $("sch-days").replaceChildren(...DAYS.map((name, d) => {
+    const b = make("button", "", name);
+    b.setAttribute("aria-pressed", c.days.includes(d));
+    b.onclick = () => saveRules({ days: c.days.includes(d) ? c.days.filter((x) => x !== d) : [...c.days, d] });
+    return b;
+  }));
+  showRuleParts();
+}
+
+// Show only the controls that matter for the chosen mode. Driven by the form itself, so it is right
+// the moment something is changed, even while the form is being edited and is not redrawn.
+function showRuleParts() {
+  $("sch-interval").hidden = $("sch-mode").value !== "interval";
+  $("sch-times").hidden = $("sch-mode").value !== "times";
+  $("sch-custom").hidden = $("sch-preset").value !== "custom";
+  for (const id of ["sch-start", "sch-end"]) $(id).disabled = !$("sch-window").checked;
+  $("sch-days").hidden = !$("sch-window").checked;
+}
+
+async function saveRules(change = {}) {
+  const c = { ...state.cfg, ...change,
+    enabled: $("sch-on").checked, mode: $("sch-mode").value, order: $("sch-order").value,
+    every: $("sch-preset").value === "custom"
+      ? Number($("sch-every").value) * Number($("sch-unit").value) / 60 : Number($("sch-preset").value),
+    window: $("sch-window").checked, start: $("sch-start").value, end: $("sch-end").value,
+    tz: Intl.DateTimeFormat().resolvedOptions().timeZone };
+  try {
+    await api("/api/schedule/settings", { method: "PUT", body: c });
+    $("sch-msg").textContent = "Saved.";
+    await renderSchedule();
+  } catch (e) {
+    $("sch-msg").textContent = e.message;
+  }
+}
+
+async function queueCall(path, options = { method: "POST" }) {
+  try { await api(path, options); } catch (e) { $("nowmsg").textContent = e.message; }
+  await renderSchedule();
+}
+
+const queueIds = () => Array.from($("queue").children, (r) => r.dataset.id);
+const saveOrder = () => queueCall("/api/schedule/order", { method: "PUT", body: { ids: queueIds() } });
+
+function queueRow(w, i, count) {
+  const row = make("div", "qrow");
+  row.draggable = true;
+  row.dataset.id = w.id;
+  const img = make("img");
+  img.src = `/img/thumb/${encodeURIComponent(w.id)}`;
+  img.alt = "";
+  img.loading = "lazy";
+  img.draggable = false;
+  const text = make("div", "qtext");
+  text.append(make("strong", "", w.title), make("small", "", [w.artist, lookText(w)].filter(Boolean).join(" · ")));
+  const when = make("span", "qwhen", w.at ? WHEN.format(new Date(w.at * 1000)) : "");
+  if (w.at && w.at * 1000 < Date.now()) when.textContent = "due";
+  const menu = make("details", "menu"), items = make("div", "menuitems");
+  menu.append(make("summary", "", "⋯"), items);
+  menu.firstChild.setAttribute("aria-label", `Options for ${w.title}`);
+  const btn = (label, fn, disabled) => {
+    const b = make("button", "", label);
+    b.disabled = !!disabled;
+    b.onclick = () => { menu.open = false; fn(); };
+    items.append(b);
+  };
+  const move = (by) => () => {
+    const other = by < 0 ? row.previousElementSibling : row.nextElementSibling;
+    if (by < 0) $("queue").insertBefore(row, other); else $("queue").insertBefore(other, row);
+    saveOrder();
+  };
+  btn("Show next", () => queueCall(`/api/schedule/next/${encodeURIComponent(w.id)}`), i === 0);
+  btn("Skip to the back", () => queueCall(`/api/schedule/skip/${encodeURIComponent(w.id)}`));
+  btn("Move up", move(-1), i === 0);
+  btn("Move down", move(1), i === count - 1);
+  btn("Look and timing…", () => openLook(w));
+  btn("Leave out of rotation",
+    () => queueCall(`/api/schedule/leave-out/${encodeURIComponent(w.id)}`, { method: "PUT" }));
+  const act = menu;
+  row.append(img, text, when, act);
+  return row;
+}
+
+async function renderSchedule() {
+  const run = ++state.run;
+  let s;
+  try { s = await api("/api/schedule"); } catch (e) { $("note").textContent = e.message; return; }
+  if (run !== state.run) return;
+  state.shownId = s.now?.id;
+  if (!$("rules").contains(document.activeElement)) fillRules(s.config); else state.cfg = s.config;
+  $("next").textContent = headline(s);
+  $("sch-summary").textContent = summary(s.config);
+  $("nowshowing").textContent = s.now ? `On the TV now: ${s.now.title}${s.now.artist ? `, ${s.now.artist}` : ""}` : "";
+  $("changenow").disabled = !s.upcoming.length;
+  $("queue").replaceChildren(...s.upcoming.map((w, i) => queueRow(w, i, s.upcoming.length)));
+  if (s.total > s.upcoming.length) $("queue").append(make("p", "dim", `…and ${s.total - s.upcoming.length} more after these.`));
+  const out = s.left_out;
+  $("leftout").hidden = !out.length;
+  $("leftoutcount").textContent = `Left out of rotation (${out.length})`;
+  $("leftoutlist").replaceChildren(...out.map((w) => {
+    const row = make("div", "qrow");
+    const text = make("div", "qtext");
+    text.append(make("strong", "", w.title), make("small", "", w.artist));
+    const b = make("button", "", "Add back");
+    b.onclick = () => queueCall(`/api/schedule/leave-out/${encodeURIComponent(w.id)}`, { method: "DELETE" });
+    row.append(text, b);
+    return row;
+  }));
+}
+
+// One menu open at a time; a click elsewhere closes it.
+document.addEventListener("click", (e) => {
+  for (const m of document.querySelectorAll(".menu[open]")) if (!m.contains(e.target)) m.open = false;
+});
+
+// Dragging rows reorders them as you go; the order is saved when you let go.
+let dragged = null, dragFrom = "";
+$("queue").ondragstart = (e) => {
+  dragged = e.target.closest?.(".qrow") || null;
+  if (!dragged) return;
+  dragFrom = queueIds().join();
+  dragged.classList.add("dragging");
+  e.dataTransfer.effectAllowed = "move";
+  e.dataTransfer.setData("text/plain", dragged.dataset.id);
+};
+$("queue").ondragover = (e) => {
+  const over = e.target.closest?.(".qrow");
+  if (!dragged || !over) return;
+  e.preventDefault();
+  if (over === dragged) return;
+  const r = over.getBoundingClientRect();
+  $("queue").insertBefore(dragged, e.clientY < r.top + r.height / 2 ? over : over.nextSibling);
+};
+$("queue").ondragend = () => {
+  if (!dragged) return;
+  dragged.classList.remove("dragging");
+  dragged = null;
+  if (queueIds().join() !== dragFrom) saveOrder();
+};
+
+$("rules").onchange = (e) => {
+  if (e.target.id === "sch-preset") state.customEvery = e.target.value === "custom"; // stay on Custom until another is picked
+  showRuleParts();
+  saveRules();
+};
+$("sch-addtime").onclick = () => {
+  const t = $("sch-newtime").value;
+  if (t) saveRules({ times: [...state.cfg.times, t] });
+};
+$("changenow").onclick = async () => {
+  $("changenow").disabled = true;
+  try {
+    $("nowmsg").textContent = (await api("/api/schedule/now", { method: "POST" })).message;
+    for (const wait of [2000, 5000, 9000, 15000]) setTimeout(poll, wait);
+  } catch (e) { $("nowmsg").textContent = e.message; }
+  $("changenow").disabled = false;
+};
+
+// One work's look and hold time for rotation.
+const lookState = { w: null, layout: "", mat: null };
+function openLook(w) {
+  Object.assign(lookState, { w, layout: w.look.layout || "", mat: w.look.mat });
+  $("look-title").textContent = w.title;
+  $("look-pos").value = w.look.pos ?? 0.5;
+  $("look-hold").value = w.hold_hours ?? "";
+  $("look-holdnote").textContent = state.cfg.mode === "times" ? "Ignored while changing at set times." : "";
+  $("look-layouts").querySelector("[data-layout=fill]").disabled = !w.can_fill;
+  $("look-msg").textContent = "";
+  updateLook();
+  $("look").showModal();
+}
+
+function updateLook() {
+  const { w, layout, mat } = lookState;
+  const shown = layout || (w.fit === "full" ? "fill" : "mat");
+  const fill = shown === "fill" && w.can_fill;
+  const p = new URLSearchParams({ layout: fill ? "fill" : "mat", mat: mat || "ivory", pos: $("look-pos").value });
+  $("look-preview").src = `/img/preview/${encodeURIComponent(w.id)}?${p}`;
+  for (const b of $("look-layouts").querySelectorAll("button")) b.setAttribute("aria-pressed", b.dataset.layout === layout);
+  for (const b of $("look-mats").children) b.setAttribute("aria-pressed", b.dataset.mat === (mat || "ivory"));
+  $("look-mats").hidden = fill;
+  $("look-posrow").hidden = !(fill && w.crop_loss >= 0.01);
+}
+
+$("look-layouts").onclick = (e) => {
+  if (e.target.dataset.layout === undefined) return;
+  lookState.layout = e.target.dataset.layout;
+  updateLook();
+};
+$("look-pos").onchange = updateLook;
+$("look-close").onclick = () => $("look").close();
+async function saveLook(body) {
+  try {
+    await api(`/api/schedule/look/${encodeURIComponent(lookState.w.id)}`, { method: "PUT", body });
+    $("look").close();
+    renderSchedule();
+  } catch (e) { $("look-msg").textContent = e.message; }
+}
+$("look-save").onclick = () => {
+  const { w, layout, mat } = lookState;
+  const fill = (layout || (w.fit === "full" ? "fill" : "mat")) === "fill";
+  saveLook({ layout: layout || null, mat: !fill && mat ? mat : null,
+    pos: fill && !$("look-posrow").hidden ? Number($("look-pos").value) : null,
+    hold_hours: $("look-hold").value ? Number($("look-hold").value) : null });
+};
+$("look-reset").onclick = () => saveLook({ layout: null, mat: null, pos: null, hold_hours: null });
 
 function updatePreview() {
   const w = state.work;
@@ -173,6 +445,7 @@ async function open(id) {
   $("page").href = /^https:\/\//.test(w.page_url || "") ? w.page_url : "#";
   $("layouts").querySelector("[data-layout=fill]").disabled = !w.can_fill;
   $("fav").textContent = w.favorite ? "♥ Favorited" : "♡ Favorite";
+  $("keep").hidden = !w.favorite;
   $("jobmsg").textContent = "";
   $("similar").replaceChildren(...w.similar.map(card));
   $("morehead").hidden = !w.similar.length;
@@ -192,6 +465,7 @@ async function poll() {
     $("tvstatus").textContent = text;
     $("pair").hidden = s.paired;
     if (state.work && s.job.work_id === state.work.id) $("jobmsg").textContent = s.job.message;
+    if (state.tab === "schedule" && !dragged && !$("look").open && (s.last_shown?.id ?? null) !== (state.shownId ?? null)) renderSchedule();
     if (state.tab === "discover" && !$("grid").children.length && s.index.count && !$("q").value) load();
   } catch { $("tvstatus").textContent = "Server unreachable"; }
 }
@@ -248,7 +522,16 @@ $("fav").onclick = async () => {
   const r = await api(`/api/favorites/${encodeURIComponent(w.id)}`, { method: w.favorite ? "DELETE" : "PUT" });
   w.favorite = r.favorite;
   $("fav").textContent = r.favorite ? "♥ Favorited" : "♡ Favorite";
+  $("keep").hidden = !r.favorite;
   if (state.tab === "favorites") load();
+};
+$("keep").onclick = async () => {
+  const fill = state.layout === "fill";
+  try {
+    await api(`/api/schedule/look/${encodeURIComponent(state.work.id)}`, { method: "PUT",
+      body: { layout: state.layout, mat: fill ? null : state.mat, pos: fill ? state.pos : null } });
+    $("jobmsg").textContent = "Saved. Rotation will show it this way.";
+  } catch (e) { $("jobmsg").textContent = e.message; }
 };
 $("pair").onclick = async () => {
   $("tvstatus").textContent = "Press Allow on the TV…";
@@ -257,7 +540,6 @@ $("pair").onclick = async () => {
   catch (e) { $("tvstatus").textContent = e.message; }
   $("pair").disabled = false;
 };
-$("rotate").onchange = () => api("/api/settings", { method: "PUT", body: { rotation_hours: Number($("rotate").value) } });
 
 (async () => {
   const meta = await api("/api/meta");
@@ -273,14 +555,17 @@ $("rotate").onchange = () => api("/api/settings", { method: "PUT", body: { rotat
     };
     $("shelves").append(b);
   }
+  state.matColors = meta.mats;
   for (const [name, color] of Object.entries(meta.mats)) {
     const b = document.createElement("button");
     b.dataset.mat = name; b.title = name; b.setAttribute("aria-label", `${name} mat`);
     b.style.background = color;
     b.onclick = () => { state.mat = name; localStorage.setItem("mat", name); updatePreview(); };
     $("mats").append(b);
+    const c = b.cloneNode();
+    c.onclick = () => { lookState.mat = name; updateLook(); };
+    $("look-mats").append(c);
   }
-  $("rotate").value = String((await api("/api/settings")).rotation_hours);
   load();
   poll();
   setInterval(poll, 10000);

@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import artists, config, db, display, images, indexer, search, tv
+from . import artists, config, db, display, images, indexer, schedule, search, tv
 from .sources import SOURCES
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -192,40 +192,146 @@ def history():
     return {"works": [dict(r) for r in rows]}
 
 
-class Settings(BaseModel):
-    rotation_hours: float = Field(ge=0, le=24 * 30)
+def _upcoming_cards(ids):
+    with db.connect() as con:
+        cards = {r["id"]: dict(r) for r in con.execute(
+            f"SELECT {search.CARD} FROM works w WHERE w.id IN ({','.join('?' * len(ids))})", ids)}
+    prefs = db.get_prefs(ids)
+    out = []
+    for i in ids:
+        if i in cards:
+            p = prefs.get(i, {})
+            layout, mat, pos = display.rotation_look(cards[i], p)
+            out.append({**cards[i], "look": {"layout": p.get("layout"), "mat": p.get("mat"), "pos": p.get("pos")},
+                        "shows": {"layout": layout, "mat": mat, "pos": pos}, "hold_hours": p.get("hold_hours")})
+    return out
 
 
-@app.get("/api/settings")
-def get_settings():
-    return {"rotation_hours": float(db.get_setting("rotation_hours", 0))}
+@app.get("/api/schedule/settings")
+def get_schedule_settings():
+    return schedule.load().model_dump()
 
 
-@app.put("/api/settings")
-def put_settings(s: Settings):
-    db.set_setting("rotation_hours", s.rotation_hours)
-    db.set_setting("rotation_set", time.time())
-    return get_settings()
+@app.put("/api/schedule/settings")
+def put_schedule_settings(cfg: schedule.Config):
+    old = schedule.load()
+    schedule.save(cfg)
+    if schedule.timing(old) != schedule.timing(cfg):
+        db.set_setting("rotation_set", time.time())  # the countdown starts over
+    return cfg.model_dump()
 
 
 @app.get("/api/schedule")
-def schedule():
-    plan = display.rotation_plan()
+def get_schedule(limit: int = Query(40, ge=1, le=100)):
     now = time.time()
+    plan = display.rotation_plan(now=now)
+    cfg = plan["cfg"]
+    ids = plan["upcoming"][:limit]
+    upcoming = _upcoming_cards(ids)
+    # Each later change follows the one before it, after the hold set for that work, if any.
+    at = plan["next_at"]
+    for w in upcoming:
+        w["at"] = at
+        at = schedule.next_change(cfg, at, w["hold_hours"]) if at else None
     with db.connect() as con:
-        works = {r["id"]: dict(r) for r in con.execute(
-            f"SELECT {search.CARD} FROM works w WHERE w.id IN ({','.join('?' * len(plan['upcoming']))})",
-            plan["upcoming"])}
         showing = con.execute(
             f"SELECT {search.CARD}, h.shown_at FROM history h JOIN works w ON w.id=h.work_id "
             "ORDER BY h.id DESC LIMIT 1").fetchone()
-    hours = plan["hours"]
-    # Each later change is one interval after the one before; a change that is already due happens
-    # as soon as the TV is in art mode.
-    first = max(plan["next_at"], now)
-    upcoming = [{**works[w], "at": first + i * hours * 3600} for i, w in enumerate(plan["upcoming"]) if w in works]
-    return {"hours": hours, "enabled": hours > 0, "favorites": plan["favorites"],
-            "now": dict(showing) if showing else None,
-            "due": hours > 0 and plan["next_at"] <= now, "next_at": plan["next_at"] if hours else None,
-            "tv": _tv_state["value"], "waiting": screen.pending is not None,
-            "upcoming": upcoming if hours else [dict(works[w]) for w in plan["upcoming"] if w in works]}
+        out = [r[0] for r in con.execute(
+            "SELECT p.work_id FROM rotation_prefs p JOIN favorites f ON f.work_id=p.work_id "
+            "JOIN works w ON w.id=p.work_id WHERE p.excluded=1 ORDER BY w.title")]
+    return {"config": cfg.model_dump(), "now": dict(showing) if showing else None, "favorites": plan["favorites"],
+            "due": plan["due"], "next_at": plan["next_at"], "tv": _tv_state["value"],
+            "waiting": screen.pending is not None, "total": len(plan["upcoming"]),
+            "upcoming": upcoming, "left_out": _upcoming_cards(out) if out else []}
+
+
+def _save_queue(order):
+    with db.connect() as con:
+        con.execute("DELETE FROM queue")
+        con.executemany("INSERT INTO queue VALUES (?,?)", [(w, i) for i, w in enumerate(order)])
+
+
+class Order(BaseModel):
+    ids: list[str] = Field(max_length=500)
+
+
+@app.put("/api/schedule/order")
+def put_schedule_order(body: Order):
+    """These works go first, in this order; the rest follow in the usual way."""
+    full = display.rotation_plan()["upcoming"]
+    front = [w for w in dict.fromkeys(body.ids) if w in set(full)]
+    _save_queue(front + [w for w in full if w not in set(front)])
+    return {"ok": True}
+
+
+@app.post("/api/schedule/next/{work_id}")
+def schedule_next(work_id: str):
+    full = display.rotation_plan()["upcoming"]
+    if work_id not in full:
+        raise HTTPException(404, "that work isn't in the rotation")
+    _save_queue([work_id] + [w for w in full if w != work_id])
+    return {"ok": True}
+
+
+@app.post("/api/schedule/skip/{work_id}")
+def schedule_skip(work_id: str):
+    """Send it to the back of the line, so it comes round last."""
+    full = display.rotation_plan()["upcoming"]
+    if work_id not in full:
+        raise HTTPException(404, "that work isn't in the rotation")
+    _save_queue([w for w in full if w != work_id] + [work_id])
+    return {"ok": True}
+
+
+@app.post("/api/schedule/now", status_code=202)
+def schedule_now():
+    """Change to the next work now, whatever the clock says. It still waits for art mode."""
+    upcoming = display.rotation_plan()["upcoming"]
+    if not upcoming:
+        raise HTTPException(409, "There is nothing to change to.")
+    if not frame.paired():
+        raise HTTPException(409, "Pair with the TV first.")
+    work = work_or_404(upcoming[0])
+    screen.request(work["id"], *display.rotation_look(work))
+    return screen.job
+
+
+class Look(BaseModel):
+    layout: Layout | None = None
+    mat: str | None = None
+    pos: float | None = Field(None, ge=0, le=1)
+    hold_hours: float | None = Field(None, ge=1 / 12, le=24 * 30)
+
+
+@app.put("/api/schedule/look/{work_id}")
+def put_look(work_id: str, look: Look):
+    """How rotation shows this work. A field sent as null goes back to the usual choice."""
+    w = work_or_404(work_id)
+    if look.layout:
+        check_layout(w, look.layout)
+    if look.mat is not None and look.mat not in images.MATS:
+        raise HTTPException(422, "unknown mat")
+    sent = {k: getattr(look, k) for k in look.model_fields_set}  # only what the caller named
+    with db.connect() as con:
+        con.execute("INSERT OR IGNORE INTO rotation_prefs (work_id) VALUES (?)", (work_id,))
+        for column, value in sent.items():  # column names come from the model, never from the caller
+            con.execute(f"UPDATE rotation_prefs SET {column}=? WHERE work_id=?", (value, work_id))
+    return {"ok": True}
+
+
+@app.put("/api/schedule/leave-out/{work_id}")
+def leave_out(work_id: str):
+    work_or_404(work_id)
+    with db.connect() as con:
+        con.execute("INSERT INTO rotation_prefs (work_id, excluded) VALUES (?,1) "
+                    "ON CONFLICT(work_id) DO UPDATE SET excluded=1", (work_id,))
+        con.execute("DELETE FROM queue WHERE work_id=?", (work_id,))
+    return {"ok": True}
+
+
+@app.delete("/api/schedule/leave-out/{work_id}")
+def put_back(work_id: str):
+    with db.connect() as con:
+        con.execute("UPDATE rotation_prefs SET excluded=0 WHERE work_id=?", (work_id,))
+    return {"ok": True}

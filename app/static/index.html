@@ -35,25 +35,89 @@
     <button id="artist" hidden></button>
     <div id="shelves" class="chips"></div>
   </div>
-  <div id="rotation" hidden>
-    <label>Rotate through favorites
-      <select id="rotate">
-        <option value="0">Off</option><option value="1">Every hour</option>
-        <option value="6">Every 6 hours</option><option value="24">Every day</option>
-        <option value="168">Every week</option>
-      </select>
-    </label>
-  </div>
 </header>
 <main>
   <section id="schedule" hidden>
     <p id="next"></p>
     <p id="nowshowing"></p>
+    <div class="row">
+      <button id="changenow">Change now</button>
+      <span id="nowmsg" role="status"></span>
+    </div>
+    <details id="rules" class="panel">
+      <summary>Rules <span id="sch-summary"></span></summary>
+      <label class="line"><input id="sch-on" type="checkbox"> Rotate through favorites</label>
+      <div class="line">
+        <select id="sch-mode" aria-label="When to change">
+          <option value="interval">Change every</option><option value="times">Change at set times</option>
+        </select>
+        <span id="sch-interval">
+          <select id="sch-preset" aria-label="How often">
+            <option value="0.25">15 minutes</option><option value="0.5">30 minutes</option>
+            <option value="1">hour</option><option value="2">2 hours</option><option value="6">6 hours</option>
+            <option value="12">12 hours</option><option value="24">day</option><option value="168">week</option>
+            <option value="custom">Custom…</option>
+          </select>
+          <span id="sch-custom" hidden>
+            <input id="sch-every" type="number" min="1" step="any" aria-label="Custom interval">
+            <select id="sch-unit" aria-label="Unit">
+              <option value="1">minutes</option><option value="60">hours</option><option value="1440">days</option>
+            </select>
+          </span>
+        </span>
+        <span id="sch-times" hidden>
+          <span id="sch-timelist" class="chips"></span>
+          <input id="sch-newtime" type="time" aria-label="New time">
+          <button id="sch-addtime">Add</button>
+        </span>
+      </div>
+      <label class="line">Order
+        <select id="sch-order">
+          <option value="sequence">As added to favorites</option>
+          <option value="shuffle">Shuffle, no repeats until all have shown</option>
+          <option value="stale">Longest since shown first</option>
+        </select>
+      </label>
+      <div class="line">
+        <label><input id="sch-window" type="checkbox"> Only change between</label>
+        <input id="sch-start" type="time" aria-label="From">
+        <span>and</span>
+        <input id="sch-end" type="time" aria-label="Until">
+      </div>
+      <div id="sch-days" class="chips"></div>
+      <p id="sch-msg" role="status"></p>
+    </details>
+    <h3>Up next</h3>
+    <div id="queue"></div>
+    <details id="leftout" hidden>
+      <summary id="leftoutcount"></summary>
+      <div id="leftoutlist"></div>
+    </details>
   </section>
   <p id="note"></p>
   <ul id="grid"></ul>
   <button id="more" hidden>Load more</button>
 </main>
+<dialog id="look">
+  <button id="look-close" aria-label="Close">×</button>
+  <h2 id="look-title"></h2>
+  <p>How rotation shows this work.</p>
+  <div class="screen"><img id="look-preview" alt=""></div>
+  <div class="row" id="look-layouts">
+    <button data-layout="">Automatic</button>
+    <button data-layout="mat">On a mat</button>
+    <button data-layout="fill">Fill screen</button>
+  </div>
+  <div class="chips" id="look-mats"></div>
+  <label id="look-posrow" class="line">Crop position <input id="look-pos" type="range" min="0" max="1" step="0.05" value="0.5"></label>
+  <label class="line">Stay on screen for <input id="look-hold" type="number" min="0.1" step="any" placeholder="the usual"> hours
+    <small id="look-holdnote"></small></label>
+  <div class="row actions">
+    <button id="look-save" class="primary">Save</button>
+    <button id="look-reset">Use the usual</button>
+  </div>
+  <p id="look-msg" role="status"></p>
+</dialog>
 <dialog id="detail">
   <button id="close" aria-label="Close">×</button>
   <div class="screen"><img id="preview" alt=""></div>
@@ -69,6 +133,7 @@
   <div class="row actions">
     <button id="show" class="primary">Show on TV</button>
     <button id="fav">♡ Favorite</button>
+    <button id="keep" hidden>Use this look for rotation</button>
     <a id="page" target="_blank" rel="noopener">Museum page</a>
   </div>
   <p id="jobmsg" role="status"></p>

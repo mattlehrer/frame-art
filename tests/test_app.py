@@ -143,9 +143,11 @@ def test_http_api():
         assert client.post("/api/show", json={"id": "cma:2"}).status_code == 409   # not paired
         client.put("/api/favorites/cma:2")
         assert len(client.get("/api/favorites").json()["works"]) == 1
-        assert client.put("/api/settings", json={"rotation_hours": 6}).json()["rotation_hours"] == 6
+        rules = {"enabled": True, "every": 6, "tz": "UTC"}
+        assert client.put("/api/schedule/settings", json=rules).json()["every"] == 6
+        assert client.put("/api/schedule/settings", json={**rules, "tz": "Nowhere/Land"}).status_code == 422
         plan = client.get("/api/schedule").json()
-        assert plan["enabled"] and [w["id"] for w in plan["upcoming"]] == ["cma:2"] and plan["next_at"]
+        assert plan["config"]["enabled"] and [w["id"] for w in plan["upcoming"]] == ["cma:2"] and plan["next_at"]
 
 
 def met_record(**extra):
@@ -283,3 +285,118 @@ def test_silent_tv_is_unreachable_and_logged_once(caplog):
         assert frame.state() == "unreachable"
     warnings = [r for r in caplog.records if r.levelname == "WARNING"]
     assert len(warnings) == 1 and "127.0.0.1" in warnings[0].getMessage()
+
+
+def favorite(*names):
+    for i, n in enumerate(names):
+        add(id=f"cma:{n}")
+        with db.connect() as con:
+            con.execute("INSERT INTO favorites VALUES (?,?)", (f"cma:{n}", i))
+
+
+def configure(**rules):
+    from app import schedule
+
+    schedule.save(schedule.Config(**{"enabled": True, "tz": "UTC", **rules}))
+
+
+def at(text):  # a UTC moment, as a timestamp
+    from datetime import datetime, timezone
+
+    return datetime.fromisoformat(text).replace(tzinfo=timezone.utc).timestamp()
+
+
+def test_changes_only_inside_the_window_and_on_chosen_days():
+    from app import schedule
+
+    # Monday 2030-01-07; the window is 08:00-22:00 on weekdays
+    cfg = schedule.Config(enabled=True, every=6, window=True, days=[0, 1, 2, 3, 4], tz="UTC")
+    assert schedule.next_change(cfg, at("2030-01-07T09:00")) == at("2030-01-07T15:00")
+    assert schedule.next_change(cfg, at("2030-01-07T18:00")) == at("2030-01-08T08:00")  # not at midnight
+    assert schedule.next_change(cfg, at("2030-01-11T18:00")) == at("2030-01-14T08:00")  # Friday to Monday
+    night = schedule.Config(enabled=True, every=2, window=True, start="22:00", end="06:00", tz="UTC")
+    assert schedule.next_change(night, at("2030-01-07T23:00")) == at("2030-01-08T01:00")
+    assert schedule.next_change(night, at("2030-01-08T05:00")) == at("2030-01-08T22:00")
+
+
+def test_changes_at_set_times_in_the_chosen_zone():
+    from app import schedule
+
+    cfg = schedule.Config(enabled=True, mode="times", times=["19:00", "07:00"], tz="America/New_York")
+    assert schedule.next_change(cfg, at("2030-01-07T10:00")) == at("2030-01-07T12:00")  # 07:00 there
+    assert schedule.next_change(cfg, at("2030-01-07T12:00")) == at("2030-01-08T00:00")  # 19:00 there
+    shut = schedule.Config(enabled=True, mode="times", times=["03:00"], window=True, tz="UTC")
+    assert schedule.next_change(shut, at("2030-01-07T10:00")) is None  # never inside the window
+
+
+def test_a_work_can_hold_the_screen_longer_than_the_usual():
+    from app.display import rotation_plan
+
+    favorite("a", "b")
+    configure(every=1)
+    with db.connect() as con:
+        con.execute("INSERT INTO history (work_id,shown_at) VALUES ('cma:a', 1000)")
+        con.execute("INSERT INTO rotation_prefs (work_id, hold_hours) VALUES ('cma:a', 24)")
+    db.set_setting("rotation_set", 0)
+    assert rotation_plan(now=1000 + 23 * 3600)["due"] is False
+    assert rotation_plan(now=1000 + 24 * 3600)["due"] is True
+
+
+def test_shuffle_shows_everything_before_repeating():
+    from app.display import rotation_plan
+
+    favorite("a", "b", "c", "d")
+    configure(order="shuffle")
+    seen = []
+    for t in range(1, 9):
+        plan = rotation_plan(roll=True, now=float(t))
+        assert len(plan["upcoming"]) == 4
+        seen.append(plan["upcoming"][0])
+        with db.connect() as con:
+            con.execute("INSERT INTO history (work_id,shown_at) VALUES (?,?)", (seen[-1], float(t)))
+    assert sorted(seen[:4]) == sorted(seen[4:]) == ["cma:a", "cma:b", "cma:c", "cma:d"]
+
+
+def test_least_recently_shown_goes_first():
+    from app.display import rotation_plan
+
+    favorite("a", "b", "c")
+    configure(order="stale")
+    with db.connect() as con:
+        con.execute("INSERT INTO history (work_id,shown_at) VALUES ('cma:a', 50), ('cma:c', 10)")
+    assert rotation_plan()["upcoming"] == ["cma:b", "cma:c", "cma:a"]
+
+
+def test_queue_edits_leave_out_and_looks():
+    from fastapi.testclient import TestClient
+
+    from app.display import rotation_look
+    from app.main import app
+
+    favorite("a", "b", "c")
+    with TestClient(app) as client:
+        client.put("/api/schedule/settings", json={"enabled": True, "tz": "UTC"})
+
+        def upcoming():
+            return [w["id"] for w in client.get("/api/schedule").json()["upcoming"]]
+        assert upcoming() == ["cma:a", "cma:b", "cma:c"]
+        client.post("/api/schedule/next/cma:c")
+        assert upcoming() == ["cma:c", "cma:a", "cma:b"]
+        client.post("/api/schedule/skip/cma:c")
+        assert upcoming() == ["cma:a", "cma:b", "cma:c"]
+        client.put("/api/schedule/order", json={"ids": ["cma:b", "cma:zz", "cma:a"]})
+        assert upcoming() == ["cma:b", "cma:a", "cma:c"]
+        client.put("/api/schedule/leave-out/cma:a")
+        assert upcoming() == ["cma:b", "cma:c"]
+        assert [w["id"] for w in client.get("/api/schedule").json()["left_out"]] == ["cma:a"]
+        client.delete("/api/schedule/leave-out/cma:a")
+        assert "cma:a" in upcoming()
+        assert client.post("/api/schedule/next/cma:nope").status_code == 404
+
+        assert client.put("/api/schedule/look/cma:b", json={"layout": "mat", "mat": "plum"}).status_code == 422
+        assert client.put("/api/schedule/look/cma:b", json={"layout": "mat", "mat": "black", "hold_hours": 3}).status_code == 200
+        client.put("/api/schedule/look/cma:b", json={"pos": 0.2})  # only what is sent changes
+        row = next(w for w in client.get("/api/schedule").json()["upcoming"] if w["id"] == "cma:b")
+        assert row["look"] == {"layout": "mat", "mat": "black", "pos": 0.2} and row["hold_hours"] == 3
+        assert rotation_look(db.get_work("cma:b")) == ("mat", "black", 0.2)
+        assert rotation_look(db.get_work("cma:c")) == ("fill", "ivory", 0.5)  # nothing chosen: the usual
