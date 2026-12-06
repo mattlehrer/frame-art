@@ -345,11 +345,122 @@ $("addscene").onclick = () => {
 };
 $("otherwise").onchange = () => saveRules();
 
+// ---- Addresses: every view has a URL, so back, forward and reload land where you were ----
+const TABS = ["discover", "favorites", "playlists", "playlist", "schedule", "history"];
+let navigating = false, skipClose = false, scrollTimer;
+
+function listParams() {
+  const p = new URLSearchParams();
+  if (state.tab !== "discover") p.set("tab", state.tab);
+  if (state.tab === "playlist") p.set("playlist", state.playlistId);
+  if (state.tab === "discover") {
+    if ($("q").value) p.set("q", $("q").value);
+    if (state.shelf) p.set("shelf", state.shelf);
+    if ($("type").value) p.set("type", $("type").value);
+    if ($("source").value) p.set("source", $("source").value);
+    if ($("full").checked) p.set("full", "1");
+    if (state.artist) p.set("artist", state.artist);
+    p.set("seed", state.seed);
+  }
+  return p;
+}
+
+function toUrl() {
+  const p = listParams();
+  if ($("detail").open && state.work) p.set("work", state.work.id);
+  const s = p.toString();
+  return location.pathname + (s ? `?${s}` : "");
+}
+
+// Where the page is scrolled and how many works were loaded, kept with the history entry.
+function remember() {
+  history.replaceState({ ...history.state, y: window.scrollY, n: state.offset }, "");
+}
+
+// Write the current view to the address bar: `push` adds a history entry, otherwise it replaces the current one.
+function go(push = false) {
+  if (navigating) return;
+  const url = toUrl();
+  if (push && url !== location.pathname + location.search) {
+    clearTimeout(scrollTimer); // a pending save belongs to the page being left
+    remember();
+    history.pushState(push === "dialog" ? { dialog: true } : {}, "", url);
+  } else history.replaceState(history.state, "", url);
+}
+
+function markTab() {
+  for (const b of $("tabs").children) b.setAttribute("aria-pressed", b.dataset.tab === (state.tab === "playlist" ? "playlists" : state.tab));
+}
+
+// Put the address's list view into state and the controls. Returns the work to show, if any.
+function readUrl() {
+  const p = new URLSearchParams(location.search);
+  state.tab = TABS.includes(p.get("tab")) ? p.get("tab") : "discover";
+  state.playlistId = Number(p.get("playlist")) || undefined;
+  if (state.tab === "playlist" && !state.playlistId) state.tab = "playlists";
+  state.shelf = p.get("shelf") || "";
+  state.artist = p.get("artist") || "";
+  state.seed = Number(p.get("seed")) || state.seed;
+  $("q").value = p.get("q") || "";
+  $("type").value = p.get("type") || "";
+  $("source").value = p.get("source") || "";
+  $("full").checked = p.get("full") === "1";
+  for (const b of $("shelves").children) b.setAttribute("aria-pressed", !!state.shelf && b.dataset.shelf === state.shelf);
+  markTab();
+  return p.get("work");
+}
+
+// Draw the list from the top, then load as many pages as were showing and scroll back to the same spot.
+async function showList(saved) {
+  $("grid").replaceChildren();
+  await load();
+  for (let pages = 0; state.offset < (saved?.n || 0) && !$("more").hidden && pages < 20; pages++) {
+    const before = state.offset;
+    await load(false);
+    if (state.offset === before) break;
+  }
+  window.scrollTo(0, saved?.y || 0);
+}
+
+function closeDetail() {
+  if (!$("detail").open) return;
+  skipClose = true; // closed by the address changing, not by the person: leave history alone
+  $("detail").close();
+}
+
+async function openFromUrl(id) {
+  const li = $("grid").querySelector(`[data-id="${CSS.escape(id)}"]`);
+  Object.assign(state, li ? { ids: idsIn($("grid")), at: Array.prototype.indexOf.call($("grid").children, li), fromGrid: true }
+    : { ids: [id], at: 0, fromGrid: false });
+  try { await open(id); }
+  catch { closeDetail(); history.replaceState(history.state, "", toUrl()); } // a stale or mistyped work: drop it from the address
+}
+
+window.onpopstate = async () => {
+  const before = listParams().toString();
+  navigating = true;
+  try {
+    const work = readUrl();
+    if (listParams().toString() !== before) await showList(history.state);
+    if (work) { if (!$("detail").open || state.work?.id !== work) await openFromUrl(work); }
+    else closeDetail();
+  } finally { navigating = false; }
+};
+
+history.scrollRestoration = "manual"; // we restore it ourselves, once the list is back
+addEventListener("scroll", () => {
+  clearTimeout(scrollTimer);
+  scrollTimer = setTimeout(() => { if (!navigating && !$("detail").open) remember(); }, 150);
+}, { passive: true });
+addEventListener("pagehide", () => { if (!$("detail").open) remember(); });
+
 // ---- Playlists ----
 function setTab(tab) {
   state.tab = tab;
-  for (const b of $("tabs").children) b.setAttribute("aria-pressed", b.dataset.tab === (tab === "playlist" ? "playlists" : tab));
+  go(true);
+  markTab();
   $("grid").replaceChildren();
+  window.scrollTo(0, 0);
   load();
 }
 
@@ -585,11 +696,12 @@ function clearFilters() {
 
 // Everything by one artist, across all museums.
 function showArtist(name) {
-  $("detail").close();
+  closeDetail();
   clearFilters();
   state.artist = name;
   state.tab = "discover";
-  for (const b of $("tabs").children) b.setAttribute("aria-pressed", b.dataset.tab === "discover");
+  go(true);
+  markTab();
   $("grid").replaceChildren();
   window.scrollTo(0, 0);
   load();
@@ -651,7 +763,9 @@ async function open(id) {
   $("similar").replaceChildren(...w.similar.map(card));
   $("morehead").hidden = !w.similar.length;
   updatePreview();
-  if (!$("detail").open) $("detail").showModal();
+  const wasOpen = $("detail").open;
+  if (!wasOpen) $("detail").showModal();
+  go(wasOpen ? false : "dialog"); // closing it with Back returns to the list; stepping through works doesn't pile up entries
   $("detail").scrollTop = 0;
 }
 
@@ -672,19 +786,25 @@ async function poll() {
 }
 
 let timer;
-$("q").oninput = () => { clearTimeout(timer); timer = setTimeout(load, 250); };
-$("type").onchange = $("source").onchange = $("full").onchange = () => load();
+$("q").oninput = () => { clearTimeout(timer); timer = setTimeout(() => { go(); load(); }, 250); };
+$("type").onchange = $("source").onchange = $("full").onchange = () => { go(true); load(); };
 $("shuffle").onclick = () => {
   state.seed = 1 + Math.floor(Math.random() * 1e6);
   state.shelf = ""; state.artist = ""; $("q").value = "";
   for (const b of $("shelves").children) b.setAttribute("aria-pressed", false);
+  go(true);
   load();
 };
-$("artist").onclick = () => { state.artist = ""; load(); };
+$("artist").onclick = () => { state.artist = ""; go(true); load(); };
 $("more").onclick = () => load(false);
 $("tabs").onclick = (e) => { if (e.target.dataset.tab) setTab(e.target.dataset.tab); };
 $("close").onclick = () => $("detail").close();
-$("detail").onclose = () => state.opening++;
+$("detail").onclose = () => {
+  state.opening++;
+  if (skipClose) { skipClose = false; return; }
+  if (history.state?.dialog) history.back(); // undo the entry opening it pushed
+  else go(); // arrived straight at a work's address: just drop it from the URL
+};
 // A click on the backdrop targets the dialog itself, as does one on its padding, so check where it was.
 // The press must start outside too, or releasing a drag there would close it.
 const outside = (e) => {
@@ -742,10 +862,12 @@ $("pair").onclick = async () => {
   for (const s of meta.shelves) {
     const b = document.createElement("button");
     b.textContent = s.label;
+    b.dataset.shelf = s.id;
     b.setAttribute("aria-pressed", false);
     b.onclick = () => {
       state.shelf = state.shelf === s.id ? "" : s.id;
       for (const other of $("shelves").children) other.setAttribute("aria-pressed", other === b && !!state.shelf);
+      go(true);
       load();
     };
     $("shelves").append(b);
@@ -762,7 +884,16 @@ $("pair").onclick = async () => {
     c.onclick = () => { lookState.mat = name; updateLook(); };
     $("look-mats").append(c);
   }
-  load();
+  navigating = true;
+  const work = readUrl();
+  await showList(history.state);
+  navigating = false;
+  go(); // fills in what the address was missing, such as the shuffle seed
+  if (work) {
+    navigating = true; // the entry already exists; opening it must not push another
+    await openFromUrl(work);
+    navigating = false;
+  }
   poll();
   setInterval(poll, 10000);
 })();
