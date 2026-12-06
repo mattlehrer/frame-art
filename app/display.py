@@ -3,7 +3,6 @@ import hashlib
 import logging
 import threading
 import time
-from datetime import datetime
 
 from . import config, db, images, schedule
 
@@ -16,6 +15,14 @@ MESSAGES = {
     "off": "The TV is off. It will appear when art mode is on.",
     "unreachable": f"Can't reach the TV at {config.TV_HOST}. Still trying.",
 }
+
+
+def caption(work) -> str:
+    """Text for the TV's corner overlay. The TV shows the upload's "date" field verbatim."""
+    title = (work["title"] or "Untitled").strip()
+    artist = (work["artist"] or "").strip()
+    text = f"{title} — {artist}" if artist else title
+    return text if len(text) <= 80 else text[:79] + "…"
 
 
 class Display:
@@ -89,7 +96,7 @@ class Display:
         if not content_id:
             src = images.load(images.cached(work["image_url"], "originals"))
             jpg = images.jpeg(images.render(src, req["layout"], req["mat"], req["pos"]))
-            image_date = datetime.now().strftime("%Y:%m:%d %H:%M:%S")
+            image_date = caption(work)
             self._set("working", "Uploading to the TV…", work["id"])
             content_id = self.tv.upload(jpg, image_date)
             with db.connect() as con:
