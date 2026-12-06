@@ -1,5 +1,6 @@
 """The Frame's art mode, over the local network."""
 import logging
+import urllib.request
 
 from samsungframetv.art import SamsungTVArt
 
@@ -8,11 +9,13 @@ from . import config
 # The library logs the pairing token at INFO.
 logging.getLogger("samsungframetv").setLevel(logging.WARNING)
 MY_PHOTOS = "MY-C0002"
+log = logging.getLogger("tv")
 
 
 class FrameTV:
     def __init__(self, host=config.TV_HOST):
         self.host = host
+        self._last_error = None
 
     @property
     def token_file(self):
@@ -38,11 +41,30 @@ class FrameTV:
         config.DATA_DIR.mkdir(parents=True, exist_ok=True)
         self._call(lambda a: a.pair(timeout=60))
 
+    def reachable(self) -> bool:
+        """Does anything answer at the TV's address? The library reports a silent TV as "off", which
+        hides a changed IP address or a dropped network, so ask first and log why it failed."""
+        try:
+            urllib.request.urlopen(f"http://{self.host}:8001/api/v2/", timeout=5).close()
+        except Exception as e:
+            error = f"{type(e).__name__}: {e}"
+            if error != self._last_error:  # once per problem, not every poll
+                log.warning("can't reach the TV at %s: %s", self.host, error)
+            self._last_error = error
+            return False
+        if self._last_error:
+            log.info("the TV at %s answers again", self.host)
+        self._last_error = None
+        return True
+
     def state(self) -> str:
         """'art', 'tv', 'on', 'standby', 'off' or 'unreachable'."""
+        if not self.reachable():
+            return "unreachable"
         try:
             return self._call(lambda a: a.get_power_state(), timeout=8)
         except Exception:
+            log.exception("could not read the TV's power state")
             return "unreachable"
 
     def upload(self, jpg: bytes, image_date: str) -> str:

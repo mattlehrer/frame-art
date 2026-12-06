@@ -272,3 +272,14 @@ def test_rotation_walks_the_favorites_in_order_and_wraps():
     with db.connect() as con:
         con.execute("INSERT INTO history (work_id,shown_at) VALUES ('cma:c', 300)")
     assert rotation_plan()["upcoming"] == ["cma:a", "cma:b", "cma:c"]
+
+
+def test_silent_tv_is_unreachable_and_logged_once(caplog):
+    from app import tv
+
+    frame = tv.FrameTV("127.0.0.1")  # nothing listens on port 8001 here
+    with caplog.at_level("INFO", logger="tv"):
+        assert frame.state() == "unreachable"
+        assert frame.state() == "unreachable"
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1 and "127.0.0.1" in warnings[0].getMessage()

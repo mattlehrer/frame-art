@@ -14,7 +14,7 @@ MESSAGES = {
     "on": "Waiting for art mode.",
     "standby": "The TV is in standby. It will appear when art mode is on.",
     "off": "The TV is off. It will appear when art mode is on.",
-    "unreachable": "Can't reach the TV. Still trying.",
+    "unreachable": f"Can't reach the TV at {config.TV_HOST}. Still trying.",
 }
 
 

@@ -3,7 +3,7 @@ const $ = (id) => document.getElementById(id);
 const state = { tab: "discover", shelf: "", artist: "", seed: 1 + Math.floor(Math.random() * 1e6), offset: 0, run: 0,
   work: null, ids: [], at: 0, fromGrid: false, opening: 0, layout: "mat", mat: localStorage.getItem("mat") || "ivory", pos: 0.5 };
 const TV_TEXT = { art: "TV in art mode", tv: "TV is being watched", on: "TV on", standby: "TV in standby",
-  off: "TV off", unreachable: "TV unreachable", unpaired: "TV not paired", unknown: "Checking TV…" };
+  off: "TV off", unreachable: "Can't reach the TV", unpaired: "TV not paired", unknown: "Checking TV…" };
 
 async function api(path, options = {}) {
   if (options.body) {
