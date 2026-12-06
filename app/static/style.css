@@ -72,3 +72,17 @@ h3 { font-weight:500; margin:18px 0 8px; }
 .menuitems { position:absolute; right:0; top:calc(100% + 4px); z-index:5; display:grid; min-width:210px; padding:4px; background:var(--panel); border:1px solid var(--line); border-radius:8px; box-shadow:0 6px 20px rgb(0 0 0 / .3); }
 .menuitems button { text-align:left; border:0; background:none; }
 .menuitems button:hover:not(:disabled) { background:var(--bg); }
+#plset-close { position:sticky; top:0; float:right; z-index:2; font-size:1.3rem; line-height:1; margin:0 0 8px 8px; }
+#plset { width:min(560px, 96vw); }
+#plset input[type=text], #newpl, .menuitems input { font:inherit; color:inherit; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:7px 10px; }
+#plset input[type=text] { flex:1; }
+#newpl { flex:1 1 220px; }
+#playing { margin:6px 0; }
+#plhead { margin:10px 0; }
+#plmenu { display:inline-block; }
+#plmenu summary { padding:8px 12px; font-size:1rem; line-height:1.45; }
+#plmenu .menuitems { left:0; right:auto; }
+.scene { padding:8px 0; border-bottom:1px solid var(--line); }
+.scene .chips { padding:0; overflow:visible; }
+.scene .chips button { padding:3px 8px; border-radius:6px; }
+.scene select, .scene input[type=time] { padding:6px 8px; }

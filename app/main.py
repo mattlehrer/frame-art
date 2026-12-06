@@ -75,7 +75,9 @@ def works(q: str = Query("", max_length=200), shelf: str = "", type: str = "", s
 @app.get("/api/works/{work_id}")
 def work(work_id: str):
     w = work_or_404(work_id)
-    return {**w, "source_label": SOURCES[w["source"]].LABEL, "favorite": is_favorite(work_id),
+    with db.connect() as con:
+        member = [r[0] for r in con.execute("SELECT playlist_id FROM playlist_items WHERE work_id=?", (work_id,))]
+    return {**w, "source_label": SOURCES[w["source"]].LABEL, "favorite": is_favorite(work_id), "playlists": member,
             "similar": search.similar(w),
             "artist_searchable": bool(artists.key(w["artist"]))}
 
@@ -192,6 +194,25 @@ def history():
     return {"works": [dict(r) for r in rows]}
 
 
+def _playlist_row(con, row):
+    count = (con.execute("SELECT count(*) FROM favorites").fetchone()[0] if row["id"] == schedule.FAVORITES else
+             con.execute("SELECT count(*) FROM playlist_items WHERE playlist_id=?", (row["id"],)).fetchone()[0])
+    return {"id": row["id"], "name": row["name"], "count": count, "every": row["every"], "ordering": row["ordering"]}
+
+
+def playlists_list():
+    with db.connect() as con:
+        return [_playlist_row(con, r) for r in con.execute("SELECT * FROM playlists ORDER BY id")]
+
+
+def playlist_or_404(pid):
+    with db.connect() as con:
+        row = con.execute("SELECT * FROM playlists WHERE id=?", (pid,)).fetchone()
+        if not row:
+            raise HTTPException(404, "unknown playlist")
+        return _playlist_row(con, row)
+
+
 def _upcoming_cards(ids):
     with db.connect() as con:
         cards = {r["id"]: dict(r) for r in con.execute(
@@ -207,6 +228,13 @@ def _upcoming_cards(ids):
     return out
 
 
+def _check_plan(cfg):
+    known = {p["id"] for p in playlists_list()}
+    used = [cfg.otherwise] + [sc.playlist for sc in cfg.scenes]
+    if any(u is not None and u not in known for u in used):
+        raise HTTPException(422, "that playlist no longer exists")
+
+
 @app.get("/api/schedule/settings")
 def get_schedule_settings():
     return schedule.load().model_dump()
@@ -215,41 +243,94 @@ def get_schedule_settings():
 @app.put("/api/schedule/settings")
 def put_schedule_settings(cfg: schedule.Config):
     old = schedule.load()
+    cfg.override = old.override  # changed only by the override endpoints
+    _check_plan(cfg)
     schedule.save(cfg)
     if schedule.timing(old) != schedule.timing(cfg):
         db.set_setting("rotation_set", time.time())  # the countdown starts over
     return cfg.model_dump()
 
 
+class Choice(BaseModel):
+    playlist: int
+
+
+@app.put("/api/schedule/override")
+def put_override(body: Choice):
+    """Play this playlist now, until the day plan next changes what it wants."""
+    playlist_or_404(body.playlist)
+    cfg = schedule.load()
+    now = time.time()
+    cfg.override = schedule.Override(playlist=body.playlist, start=now, until=schedule.next_scene_change(cfg, now))
+    schedule.save(cfg)
+    return cfg.override.model_dump()
+
+
+@app.delete("/api/schedule/override")
+def delete_override():
+    cfg = schedule.load()
+    cfg.override = None
+    schedule.save(cfg)
+    return {"ok": True}
+
+
+def _forecast(cfg, rules, pid, cards, start):
+    """The works that will show, with their times, while this playlist is the one playing, and the
+    moment another takes over (or None)."""
+    out, at = [], start
+    for w in cards:
+        if at is None or schedule.active(cfg, at) != pid:
+            break
+        out.append({**w, "at": at})
+        at = schedule.next_change(cfg, at, w["hold_hours"], rules)
+    switch = at if at is not None and schedule.active(cfg, at) != pid else None
+    return out, switch
+
+
 @app.get("/api/schedule")
 def get_schedule(limit: int = Query(40, ge=1, le=100)):
     now = time.time()
     plan = display.rotation_plan(now=now)
-    cfg = plan["cfg"]
-    ids = plan["upcoming"][:limit]
-    upcoming = _upcoming_cards(ids)
-    # Each later change follows the one before it, after the hold set for that work, if any.
-    at = plan["next_at"]
-    for w in upcoming:
-        w["at"] = at
-        at = schedule.next_change(cfg, at, w["hold_hours"]) if at else None
+    cfg, rules, pid = plan["cfg"], plan["rules"], plan["playlist"]
+    lists = {p["id"]: p for p in playlists_list()}
+    cards = _upcoming_cards(plan["upcoming"][:limit])
+    timed, switch = _forecast(cfg, rules, pid, cards, plan["next_at"])
+    # Works that won't come round before another playlist takes over are listed without a time.
+    upcoming = timed + [{**w, "at": None} for w in cards[len(timed):]]
+    later = None
+    if cfg.enabled and switch:
+        later = {"at": switch, "playlist": lists.get(schedule.active(cfg, switch))}
+    o = cfg.override
     with db.connect() as con:
         showing = con.execute(
             f"SELECT {search.CARD}, h.shown_at FROM history h JOIN works w ON w.id=h.work_id "
             "ORDER BY h.id DESC LIMIT 1").fetchone()
         out = [r[0] for r in con.execute(
-            "SELECT p.work_id FROM rotation_prefs p JOIN favorites f ON f.work_id=p.work_id "
-            "JOIN works w ON w.id=p.work_id WHERE p.excluded=1 ORDER BY w.title")]
+            "SELECT l.work_id FROM left_out l JOIN works w ON w.id=l.work_id WHERE l.playlist_id=? ORDER BY w.title",
+            (pid,))] if pid is not None else []
     return {"config": cfg.model_dump(), "now": dict(showing) if showing else None, "favorites": plan["favorites"],
             "due": plan["due"], "next_at": plan["next_at"], "tv": _tv_state["value"],
             "waiting": screen.pending is not None, "total": len(plan["upcoming"]),
-            "upcoming": upcoming, "left_out": _upcoming_cards(out) if out else []}
+            "playlist": lists.get(pid), "playlists": list(lists.values()),
+            "why": "override" if o and pid == o.playlist and schedule.active(cfg, now) == pid and o.start <= now
+            else "scene" if any(sc.playlist == pid for sc in cfg.scenes) and pid != cfg.otherwise else "default",
+            "upcoming": upcoming, "later": later, "left_out": _upcoming_cards(out) if out else []}
 
 
-def _save_queue(order):
+def _target(playlist):
+    """The playlist an edit applies to: the one named, else the one playing now (else the fallback)."""
+    if playlist is not None:
+        playlist_or_404(playlist)
+        return playlist
+    cfg = schedule.load()
+    now = schedule.active(cfg, time.time())
+    return now if now is not None else (cfg.otherwise or schedule.FAVORITES)
+
+
+def _save_queue(pid, order):
     with db.connect() as con:
-        con.execute("DELETE FROM queue")
-        con.executemany("INSERT INTO queue VALUES (?,?)", [(w, i) for i, w in enumerate(order)])
+        con.execute("DELETE FROM queue WHERE playlist_id=?", (pid,))
+        con.executemany("INSERT INTO queue VALUES (?,?,?)", [(pid, w, i) for i, w in enumerate(order)])
 
 
 class Order(BaseModel):
@@ -257,30 +338,33 @@ class Order(BaseModel):
 
 
 @app.put("/api/schedule/order")
-def put_schedule_order(body: Order):
+def put_schedule_order(body: Order, playlist: int | None = None):
     """These works go first, in this order; the rest follow in the usual way."""
-    full = display.rotation_plan()["upcoming"]
+    pid = _target(playlist)
+    full = display.rotation_plan(playlist=pid)["upcoming"]
     front = [w for w in dict.fromkeys(body.ids) if w in set(full)]
-    _save_queue(front + [w for w in full if w not in set(front)])
+    _save_queue(pid, front + [w for w in full if w not in set(front)])
     return {"ok": True}
 
 
 @app.post("/api/schedule/next/{work_id}")
-def schedule_next(work_id: str):
-    full = display.rotation_plan()["upcoming"]
+def schedule_next(work_id: str, playlist: int | None = None):
+    pid = _target(playlist)
+    full = display.rotation_plan(playlist=pid)["upcoming"]
     if work_id not in full:
         raise HTTPException(404, "that work isn't in the rotation")
-    _save_queue([work_id] + [w for w in full if w != work_id])
+    _save_queue(pid, [work_id] + [w for w in full if w != work_id])
     return {"ok": True}
 
 
 @app.post("/api/schedule/skip/{work_id}")
-def schedule_skip(work_id: str):
+def schedule_skip(work_id: str, playlist: int | None = None):
     """Send it to the back of the line, so it comes round last."""
-    full = display.rotation_plan()["upcoming"]
+    pid = _target(playlist)
+    full = display.rotation_plan(playlist=pid)["upcoming"]
     if work_id not in full:
         raise HTTPException(404, "that work isn't in the rotation")
-    _save_queue([w for w in full if w != work_id] + [work_id])
+    _save_queue(pid, [w for w in full if w != work_id] + [work_id])
     return {"ok": True}
 
 
@@ -321,17 +405,113 @@ def put_look(work_id: str, look: Look):
 
 
 @app.put("/api/schedule/leave-out/{work_id}")
-def leave_out(work_id: str):
+def leave_out(work_id: str, playlist: int | None = None):
+    pid = _target(playlist)
     work_or_404(work_id)
     with db.connect() as con:
-        con.execute("INSERT INTO rotation_prefs (work_id, excluded) VALUES (?,1) "
-                    "ON CONFLICT(work_id) DO UPDATE SET excluded=1", (work_id,))
-        con.execute("DELETE FROM queue WHERE work_id=?", (work_id,))
+        con.execute("INSERT OR IGNORE INTO left_out VALUES (?,?)", (pid, work_id))
+        con.execute("DELETE FROM queue WHERE playlist_id=? AND work_id=?", (pid, work_id))
     return {"ok": True}
 
 
 @app.delete("/api/schedule/leave-out/{work_id}")
-def put_back(work_id: str):
+def put_back(work_id: str, playlist: int | None = None):
     with db.connect() as con:
-        con.execute("UPDATE rotation_prefs SET excluded=0 WHERE work_id=?", (work_id,))
+        con.execute("DELETE FROM left_out WHERE playlist_id=? AND work_id=?", (_target(playlist), work_id))
     return {"ok": True}
+
+
+# ---- playlists ----
+
+@app.get("/api/playlists")
+def get_playlists():
+    return {"playlists": playlists_list()}
+
+
+class NewPlaylist(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+
+
+@app.post("/api/playlists", status_code=201)
+def create_playlist(body: NewPlaylist):
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(422, "Give the playlist a name.")
+    with db.connect() as con:
+        pid = con.execute("INSERT INTO playlists (name) VALUES (?)", (name,)).lastrowid
+    return playlist_or_404(pid)
+
+
+class PlaylistEdit(BaseModel):
+    name: str | None = Field(None, min_length=1, max_length=60)
+    every: float | None = Field(None, ge=1 / 12, le=24 * 30)
+    ordering: Literal["sequence", "shuffle", "stale"] | None = None
+
+
+@app.put("/api/playlists/{pid}")
+def edit_playlist(pid: int, body: PlaylistEdit):
+    """Only the fields sent change; send null to make every or ordering follow the schedule again."""
+    playlist_or_404(pid)
+    sent = {k: getattr(body, k) for k in body.model_fields_set}
+    if sent.get("name") is None:
+        sent.pop("name", None)
+    if "name" in sent:
+        sent["name"] = sent["name"].strip()
+        if pid == schedule.FAVORITES or not sent["name"]:
+            raise HTTPException(422, "That name can't be changed.")
+    with db.connect() as con:
+        for column, value in sent.items():  # column names come from the model, never from the caller
+            con.execute(f"UPDATE playlists SET {column}=? WHERE id=?", (value, pid))
+    return playlist_or_404(pid)
+
+
+@app.delete("/api/playlists/{pid}")
+def delete_playlist(pid: int):
+    if pid == schedule.FAVORITES:
+        raise HTTPException(422, "Favorites can't be deleted.")
+    playlist_or_404(pid)
+    with db.connect() as con:
+        for table, column in (("playlist_items", "playlist_id"), ("left_out", "playlist_id"),
+                              ("queue", "playlist_id"), ("playlists", "id")):
+            con.execute(f"DELETE FROM {table} WHERE {column}=?", (pid,))
+    cfg = schedule.load()  # the day plan must not point at it any more
+    cfg.scenes = [sc for sc in cfg.scenes if sc.playlist != pid]
+    if cfg.otherwise == pid:
+        cfg.otherwise = schedule.FAVORITES
+    if cfg.override and cfg.override.playlist == pid:
+        cfg.override = None
+    schedule.save(cfg)
+    return {"ok": True}
+
+
+@app.get("/api/playlists/{pid}/works")
+def playlist_works(pid: int):
+    playlist_or_404(pid)
+    if pid == schedule.FAVORITES:
+        return favorites()
+    with db.connect() as con:
+        rows = con.execute(f"SELECT {search.CARD} FROM playlist_items i JOIN works w ON w.id=i.work_id "
+                           "WHERE i.playlist_id=? ORDER BY i.added DESC", (pid,)).fetchall()
+    return {"works": [dict(r) for r in rows]}
+
+
+@app.put("/api/playlists/{pid}/works/{work_id}")
+def add_to_playlist(pid: int, work_id: str):
+    playlist_or_404(pid)
+    if pid == schedule.FAVORITES:
+        return add_favorite(work_id)
+    work_or_404(work_id)
+    with db.connect() as con:
+        con.execute("INSERT OR IGNORE INTO playlist_items VALUES (?,?,?)", (pid, work_id, time.time()))
+    return {"member": True}
+
+
+@app.delete("/api/playlists/{pid}/works/{work_id}")
+def remove_from_playlist(pid: int, work_id: str):
+    playlist_or_404(pid)
+    if pid == schedule.FAVORITES:
+        return remove_favorite(work_id)
+    with db.connect() as con:
+        con.execute("DELETE FROM playlist_items WHERE playlist_id=? AND work_id=?", (pid, work_id))
+        con.execute("DELETE FROM queue WHERE playlist_id=? AND work_id=?", (pid, work_id))
+    return {"member": False}

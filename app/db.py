@@ -39,8 +39,18 @@ CREATE TABLE IF NOT EXISTS history (
 CREATE TABLE IF NOT EXISTS uploads (
   content_id TEXT PRIMARY KEY, image_date TEXT, render_key TEXT, used_at REAL
 );
+-- Playlist 1 is Favorites, whose works live in the favorites table. Rules left empty follow the schedule.
+CREATE TABLE IF NOT EXISTS playlists (id INTEGER PRIMARY KEY, name TEXT NOT NULL, every REAL, ordering TEXT);
+INSERT OR IGNORE INTO playlists (id, name) VALUES (1, 'Favorites');
+CREATE TABLE IF NOT EXISTS playlist_items (
+  playlist_id INTEGER NOT NULL, work_id TEXT NOT NULL, added REAL NOT NULL, PRIMARY KEY (playlist_id, work_id)
+);
+-- Works a playlist's rotation skips, without removing them from the playlist.
+CREATE TABLE IF NOT EXISTS left_out (playlist_id INTEGER NOT NULL, work_id TEXT NOT NULL, PRIMARY KEY (playlist_id, work_id));
 -- Works to show next, in this order, ahead of what the rotation order would pick. Rows go as they are shown.
-CREATE TABLE IF NOT EXISTS queue (work_id TEXT PRIMARY KEY, pos INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS queue (
+  playlist_id INTEGER NOT NULL, work_id TEXT NOT NULL, pos INTEGER NOT NULL, PRIMARY KEY (playlist_id, work_id)
+);
 -- How rotation shows one work. Empty columns mean the usual choice; excluded works are skipped.
 CREATE TABLE IF NOT EXISTS rotation_prefs (
   work_id TEXT PRIMARY KEY, layout TEXT, mat TEXT, pos REAL, hold_hours REAL,
@@ -66,7 +76,13 @@ def connect():
 def init():
     with connect() as con:
         con.execute("PRAGMA journal_mode=WAL")
+        if "playlist_id" not in [r[1] for r in con.execute("PRAGMA table_info(queue)")] and \
+                con.execute("SELECT 1 FROM sqlite_master WHERE name='queue'").fetchone():
+            con.execute("DROP TABLE queue")  # from before playlists; it only ever held what was coming next
         con.executescript(SCHEMA)
+        # "Left out" used to be one flag per work; now it belongs to a playlist (Favorites, then).
+        con.execute("INSERT OR IGNORE INTO left_out SELECT 1, work_id FROM rotation_prefs WHERE excluded=1")
+        con.execute("UPDATE rotation_prefs SET excluded=0 WHERE excluded=1")
 
 
 def get_setting(key, default=None):

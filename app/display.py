@@ -24,7 +24,6 @@ def caption(work) -> str:
     text = f"{title} — {artist}" if artist else title
     return text if len(text) <= 80 else text[:79] + "…"
 
-
 class Display:
     def __init__(self, tv):
         self.tv = tv
@@ -173,37 +172,50 @@ def _rank(seed, work_id):
     return hashlib.sha1(f"{seed}:{work_id}".encode()).hexdigest()
 
 
-def rotation_plan(roll=False, now=None):
-    """What rotation does next, and in what order, for every favorite still in play.
+def members(con, playlist):
+    """The works a playlist rotates through, in the order they were added, minus any left out."""
+    if playlist == schedule.FAVORITES:
+        sql = ("SELECT f.work_id FROM favorites f JOIN works w ON w.id=f.work_id "
+               "WHERE f.work_id NOT IN (SELECT work_id FROM left_out WHERE playlist_id=?1) ORDER BY f.added, f.work_id")
+    else:
+        sql = ("SELECT i.work_id FROM playlist_items i JOIN works w ON w.id=i.work_id WHERE i.playlist_id=?1 "
+               "AND i.work_id NOT IN (SELECT work_id FROM left_out WHERE playlist_id=?1) ORDER BY i.added, i.work_id")
+    return [r[0] for r in con.execute(sql, (playlist,))]
 
-    sequence: favorites in the order they were added, carrying on from the last one shown.
-    shuffle: a random order that shows every favorite once before any comes round again.
+
+def rotation_plan(roll=False, now=None, playlist=None):
+    """What rotation does next, and in what order, for one playlist (default: the one playing now).
+
+    sequence: in the order works were added, carrying on from the last one shown.
+    shuffle: a random order that shows every work once before any comes round again.
     stale: whatever has been on screen longest ago, or never.
     Works moved to the front by hand come first. `roll` lets a finished shuffle lap be recorded."""
     now = now or time.time()
     cfg = schedule.load()
+    rules = schedule.playlist_rules()
+    playing = schedule.active(cfg, now)
+    pid = playlist if playlist is not None else playing
     with db.connect() as con:
-        favorites = [r[0] for r in con.execute(
-            "SELECT f.work_id FROM favorites f JOIN works w ON w.id=f.work_id "
-            "LEFT JOIN rotation_prefs p ON p.work_id=f.work_id WHERE COALESCE(p.excluded,0)=0 "
-            "ORDER BY f.added, f.work_id")]
+        favorites = members(con, pid) if pid is not None else []
         last = con.execute("SELECT work_id, shown_at FROM history ORDER BY id DESC LIMIT 1").fetchone()
-        queued = [r[0] for r in con.execute("SELECT work_id FROM queue ORDER BY pos")]
+        queued = [r[0] for r in con.execute("SELECT work_id FROM queue WHERE playlist_id=? ORDER BY pos", (pid,))]
         shown = dict(con.execute("SELECT work_id, max(shown_at) FROM history GROUP BY work_id").fetchall())
-    if cfg.order == "shuffle":
-        seed, began = int(db.get_setting("shuffle_seed", 1)), float(db.get_setting("shuffle_began", 0))
+    how = schedule.effective(cfg, pid, rules)["order"] if pid is not None else cfg.order
+    if how == "shuffle":
+        seed_key, began_key = f"shuffle_seed:{pid}", f"shuffle_began:{pid}"
+        seed, began = int(db.get_setting(seed_key, 1)), float(db.get_setting(began_key, 0))
         left = [w for w in favorites if shown.get(w, -1) < began]
-        if favorites and not left:  # every favorite has had its turn: start a new lap
+        if favorites and not left:  # every work has had its turn: start a new lap
             seed, began, left = seed + 1, now, list(favorites)
             if roll:
-                db.set_setting("shuffle_seed", seed)
-                db.set_setting("shuffle_began", began)
+                db.set_setting(seed_key, seed)
+                db.set_setting(began_key, began)
         order = sorted(left, key=lambda w: _rank(seed, w))
         order += [w for w in sorted(favorites, key=lambda w: _rank(seed + 1, w)) if w not in left]
-    elif cfg.order == "stale":
+    elif how == "stale":
         order = sorted(favorites, key=lambda w: shown.get(w, 0))  # ties keep the order they were added
     else:
-        # Carry on from the last favorite shown, even if someone showed something else in between.
+        # Carry on from the last work shown, even if someone showed something else in between.
         done = [w for w in favorites if w in shown]
         last_fav = max(done, key=lambda w: shown[w]) if done else None
         start = favorites.index(last_fav) + 1 if last_fav else 0
@@ -215,8 +227,13 @@ def rotation_plan(roll=False, now=None):
     since = max(last["shown_at"] if last else 0, float(db.get_setting("rotation_set", 0)))
     prefs = db.get_prefs([last["work_id"]]) if last else {}
     hold = (prefs.get(last["work_id"]) or {}).get("hold_hours") if last else None
-    next_at = schedule.next_change(cfg, since, hold) if cfg.enabled else None
-    # When it will really happen: not before it is due, and not outside the allowed hours.
-    due_at = schedule.opening(cfg, max(next_at, now)) if next_at else None
-    return {"cfg": cfg, "since": since, "next_at": due_at, "due": bool(next_at and due_at and due_at <= now),
+    raw = schedule.next_change(cfg, since, hold, rules) if cfg.enabled else None
+    if raw is None:
+        next_at = None
+    elif raw > now:
+        next_at = raw
+    else:  # due: now, unless the day plan has it on hold
+        next_at = schedule.next_active(cfg, now)
+    return {"cfg": cfg, "rules": rules, "since": since, "next_at": next_at, "playlist": pid, "playing": playing,
+            "due": bool(raw is not None and raw <= now and playing is not None),
             "upcoming": order, "favorites": len(favorites)}

@@ -306,27 +306,67 @@ def at(text):  # a UTC moment, as a timestamp
     return datetime.fromisoformat(text).replace(tzinfo=timezone.utc).timestamp()
 
 
-def test_changes_only_inside_the_window_and_on_chosen_days():
+def scene(playlist=None, **kw):
     from app import schedule
 
-    # Monday 2030-01-07; the window is 08:00-22:00 on weekdays
-    cfg = schedule.Config(enabled=True, every=6, window=True, days=[0, 1, 2, 3, 4], tz="UTC")
+    return schedule.Scene(playlist=playlist, **kw)
+
+
+def test_hold_scenes_stop_changes_outside_the_hours():
+    from app import schedule
+
+    # Monday 2030-01-07; changes only 08:00-22:00 on weekdays (everything else holds)
+    cfg = schedule.Config(enabled=True, every=6, tz="UTC", otherwise=None,
+                          scenes=[scene(1, start="08:00", end="22:00", days=[0, 1, 2, 3, 4])])
+    assert schedule.active(cfg, at("2030-01-07T09:00")) == 1
+    assert schedule.active(cfg, at("2030-01-07T23:00")) is None
     assert schedule.next_change(cfg, at("2030-01-07T09:00")) == at("2030-01-07T15:00")
     assert schedule.next_change(cfg, at("2030-01-07T18:00")) == at("2030-01-08T08:00")  # not at midnight
     assert schedule.next_change(cfg, at("2030-01-11T18:00")) == at("2030-01-14T08:00")  # Friday to Monday
-    night = schedule.Config(enabled=True, every=2, window=True, start="22:00", end="06:00", tz="UTC")
+    night = schedule.Config(enabled=True, every=2, tz="UTC", otherwise=None,
+                            scenes=[scene(1, start="22:00", end="06:00")])
     assert schedule.next_change(night, at("2030-01-07T23:00")) == at("2030-01-08T01:00")
     assert schedule.next_change(night, at("2030-01-08T05:00")) == at("2030-01-08T22:00")
 
 
-def test_changes_at_set_times_in_the_chosen_zone():
+def test_a_scene_starting_changes_the_picture_at_once():
+    from app import schedule
+
+    cfg = schedule.Config(enabled=True, every=6, tz="UTC", scenes=[scene(2, start="18:00", end="23:00")])
+    # 12:00 on the fallback (playlist 1): the 6-hour change would be 18:00 anyway, so use a longer one
+    slow = cfg.model_copy(update={"every": 24})
+    assert schedule.next_change(slow, at("2030-01-07T12:00")) == at("2030-01-07T18:00")  # the scene, not +24h
+    # inside the scene the playlist's own interval applies; leaving it is not a change
+    rules = {2: {"every": 1, "ordering": None}}
+    assert schedule.next_change(slow, at("2030-01-07T18:00"), rules=rules) == at("2030-01-07T19:00")
+    # the scene ending hands back to the fallback playlist, which is a change too
+    assert schedule.next_change(slow, at("2030-01-07T22:30"), rules=rules) == at("2030-01-07T23:00")
+
+
+def test_set_times_follow_the_zone_and_the_scene():
     from app import schedule
 
     cfg = schedule.Config(enabled=True, mode="times", times=["19:00", "07:00"], tz="America/New_York")
     assert schedule.next_change(cfg, at("2030-01-07T10:00")) == at("2030-01-07T12:00")  # 07:00 there
     assert schedule.next_change(cfg, at("2030-01-07T12:00")) == at("2030-01-08T00:00")  # 19:00 there
-    shut = schedule.Config(enabled=True, mode="times", times=["03:00"], window=True, tz="UTC")
-    assert schedule.next_change(shut, at("2030-01-07T10:00")) is None  # never inside the window
+    shut = schedule.Config(enabled=True, mode="times", times=["03:00"], tz="UTC", otherwise=None,
+                           scenes=[scene(1, start="08:00", end="22:00")])
+    # 03:00 is always on hold, so it never fires; the scene opening is the next change
+    assert schedule.next_change(shut, at("2030-01-07T10:00")) == at("2030-01-08T08:00")
+    assert schedule.next_change(shut, at("2030-01-08T08:00")) == at("2030-01-09T08:00")
+
+
+def test_choosing_a_playlist_lasts_until_the_day_plan_moves_on():
+    from app import schedule
+
+    cfg = schedule.Config(enabled=True, every=6, tz="UTC", scenes=[scene(2, start="18:00", end="23:00")])
+    now = at("2030-01-07T12:00")
+    until = schedule.next_scene_change(cfg, now)
+    assert until == at("2030-01-07T18:00")
+    cfg.override = schedule.Override(playlist=3, start=now, until=until)
+    assert schedule.active(cfg, at("2030-01-07T13:00")) == 3
+    assert schedule.active(cfg, at("2030-01-07T18:00")) == 2
+    assert schedule.next_change(cfg, at("2030-01-07T11:00")) == now  # picking it changes the picture now
 
 
 def test_a_work_can_hold_the_screen_longer_than_the_usual():
@@ -400,3 +440,77 @@ def test_queue_edits_leave_out_and_looks():
         assert row["look"] == {"layout": "mat", "mat": "black", "pos": 0.2} and row["hold_hours"] == 3
         assert rotation_look(db.get_work("cma:b")) == ("mat", "black", 0.2)
         assert rotation_look(db.get_work("cma:c")) == ("fill", "ivory", 0.5)  # nothing chosen: the usual
+
+
+def test_playlists_have_their_own_queue_and_left_out_works():
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    favorite("a", "b")
+    add(id="cma:x")
+    add(id="cma:y")
+    with TestClient(app) as client:
+        client.put("/api/schedule/settings", json={"enabled": True, "tz": "UTC"})
+        pid = client.post("/api/playlists", json={"name": "Evening"}).json()["id"]
+        assert pid != 1 and client.post("/api/playlists", json={"name": "  "}).status_code == 422
+        for w in ("cma:x", "cma:y", "cma:a"):
+            client.put(f"/api/playlists/{pid}/works/{w}")
+        assert client.get("/api/works/cma:a").json()["playlists"] == [pid]
+        assert {w["id"] for w in client.get(f"/api/playlists/{pid}/works").json()["works"]} == {"cma:x", "cma:y", "cma:a"}
+        lists = {p["id"]: p for p in client.get("/api/playlists").json()["playlists"]}
+        assert lists[1]["count"] == 2 and lists[pid]["count"] == 3
+
+        def upcoming(p):
+            from app import display
+            return display.rotation_plan(playlist=p)["upcoming"]
+        client.post(f"/api/schedule/next/cma:y?playlist={pid}")
+        client.put(f"/api/schedule/leave-out/cma:a?playlist={pid}")
+        assert upcoming(pid) == ["cma:y", "cma:x"] and upcoming(1) == ["cma:a", "cma:b"]  # Favorites unaffected
+        assert [w["id"] for w in client.get("/api/schedule").json()["upcoming"]] == ["cma:a", "cma:b"]
+
+        # Favorites membership goes through the same endpoints
+        client.delete("/api/playlists/1/works/cma:b")
+        assert upcoming(1) == ["cma:a"]
+        assert client.put("/api/playlists/1", json={"name": "Mine"}).status_code == 422
+        assert client.delete("/api/playlists/1").status_code == 422
+
+
+def test_playlists_follow_the_day_plan_and_can_override_the_rules():
+    from fastapi.testclient import TestClient
+
+    from app import display
+    from app.main import app
+
+    favorite("a", "b")
+    add(id="cma:x")
+    with TestClient(app) as client:
+        pid = client.post("/api/playlists", json={"name": "Night"}).json()["id"]
+        client.put(f"/api/playlists/{pid}/works/cma:x")
+        plan = {"enabled": True, "tz": "UTC", "every": 6, "otherwise": 1,
+                "scenes": [{"playlist": pid, "start": "00:00", "end": "23:59"}]}
+        assert client.put("/api/schedule/settings", json=plan).status_code == 200
+        sched = client.get("/api/schedule").json()
+        assert sched["playlist"]["id"] == pid and [w["id"] for w in sched["upcoming"]] == ["cma:x"]
+        assert client.put("/api/schedule/settings", json={**plan, "scenes": [{"playlist": 99}]}).status_code == 422
+        # its own interval and order
+        client.put(f"/api/playlists/{pid}", json={"every": 1, "ordering": "stale"})
+        assert display.rotation_plan()["playlist"] == pid
+        # deleting it takes it out of the day plan
+        client.delete(f"/api/playlists/{pid}")
+        cfg = client.get("/api/schedule/settings").json()
+        assert cfg["scenes"] == [] and cfg["otherwise"] == 1
+        # a hand-picked playlist, then back to the plan
+        pid = client.post("/api/playlists", json={"name": "Again"}).json()["id"]
+        assert client.put("/api/schedule/override", json={"playlist": pid}).status_code == 200
+        assert client.get("/api/schedule").json()["playlist"]["id"] == pid
+        client.delete("/api/schedule/override")
+        assert client.get("/api/schedule").json()["playlist"]["id"] == 1
+
+
+def test_the_old_window_becomes_a_hold_scene():
+    from app import schedule
+
+    db.set_setting("schedule", '{"enabled": true, "window": true, "start": "09:00", "end": "17:00", "days": [0,1]}')
+    cfg = schedule.load()
+    assert cfg.otherwise is None and len(cfg.scenes) == 1 and cfg.scenes[0].days == [0, 1]

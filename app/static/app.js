@@ -44,7 +44,15 @@ async function load(reset = true) {
   const discover = state.tab === "discover";
   $("controls").hidden = !discover;
   $("schedule").hidden = state.tab !== "schedule";
-  $("grid").hidden = state.tab === "schedule";
+  $("grid").hidden = state.tab === "schedule" || state.tab === "playlists";
+  $("playlists").hidden = state.tab !== "playlists";
+  $("plhead").hidden = state.tab !== "playlist";
+  if (state.tab === "playlists") {
+    $("more").hidden = true;
+    $("note").textContent = "";
+    return renderPlaylists();
+  }
+  if (state.tab === "playlist") renderPlaylistHead();
   if (state.tab === "schedule") {
     $("more").hidden = true;
     $("note").textContent = "";
@@ -59,6 +67,8 @@ async function load(reset = true) {
       const p = new URLSearchParams({ q: $("q").value, shelf: state.shelf, type: $("type").value,
         source: $("source").value, full_only: $("full").checked, seed: state.seed, offset: state.offset, artist: state.artist });
       data = await api(`/api/works?${p}`);
+    } else if (state.tab === "playlist") {
+      data = await api(`/api/playlists/${state.playlistId}/works`);
     } else {
       data = await api(`/api/${state.tab}`);
     }
@@ -75,6 +85,7 @@ async function load(reset = true) {
   $("note").textContent = total ? `${total.toLocaleString()} works` : {
     discover: "Nothing found. The catalog may still be loading.",
     favorites: "No favorites yet. Open a work and tap Favorite.",
+    playlist: "Nothing here yet. Open a work and use + Playlist.",
     history: "Nothing has been shown yet." }[state.tab];
 }
 
@@ -112,11 +123,13 @@ function at(t, s) {
 
 function headline(s) {
   const c = s.config;
-  if (!s.favorites) return "Rotation has nothing to show. Add some favorites first.";
   if (!c.enabled) return "Rotation is off. Turn it on under Rules.";
-  if (!s.upcoming.length) return "Rotation has nothing new to change to: the only favorite in play is already showing.";
-  if (!s.next_at) return "No change time falls inside the allowed hours. Adjust the rules.";
+  if (!s.playlist) return s.next_at ? `On hold: nothing changes until ${at(s.next_at, s)}.` : "On hold: nothing changes.";
+  if (!s.favorites) return `${s.playlist.name} has no works to rotate through yet. Open a work and use + Playlist.`;
+  if (!s.upcoming.length) return `${s.playlist.name} has nothing new to change to: its only work is already showing.`;
+  if (!s.next_at) return "No change is planned. Check the day plan.";
   let text = `Next change: ${at(s.next_at, s)}.`;
+  if (s.later && s.later.at === s.next_at) text = `Next change: ${at(s.next_at, s)}, when ${s.later.playlist?.name} starts.`;
   if (s.due && s.tv !== "art") text += ` It's due, but the TV isn't in art mode (${TV_TEXT[s.tv] || s.tv}).`;
   else if (s.due && s.waiting) text += " Another request is still waiting to be shown.";
   return text;
@@ -126,13 +139,12 @@ function summary(c) {
   if (!c.enabled) return "· off";
   const parts = [c.mode === "times" ? `at ${c.times.join(", ")}` : `every ${hours(c.every)}`,
     { sequence: "in order", shuffle: "shuffled", stale: "longest since shown first" }[c.order]];
-  if (c.window) {
-    const days = c.days.length === 7 ? "" : c.days.join() === "0,1,2,3,4" ? "weekdays"
-      : c.days.join() === "5,6" ? "weekends" : c.days.map((d) => DAYS[d]).join(" ");
-    parts.push(`${c.start}–${c.end}${days ? ` ${days}` : ""}`);
-  }
   return `· ${parts.join(" · ")}`;
 }
+
+const ORDER_TEXT = { sequence: "in order", shuffle: "shuffled", stale: "longest since shown first" };
+const ruleText = (p) => [p.every && `every ${hours(p.every)}`, p.ordering && ORDER_TEXT[p.ordering]].filter(Boolean).join(" · ")
+  || "follows the schedule";
 
 function lookText(w) {
   const { layout, mat } = w.shows;
@@ -140,6 +152,17 @@ function lookText(w) {
   if (w.hold_hours) parts.push(`stays ${hours(w.hold_hours)}`);
   return parts.join(" · ");
 }
+
+// A playlist chooser. `hold` adds "Hold (no changes)", which the day plan stores as null.
+function fillSelect(sel, value, { hold = false, placeholder = "" } = {}) {
+  const opts = state.playlists.map((p) => new Option(p.name, String(p.id)));
+  if (hold) opts.push(new Option("Hold (no changes)", "hold"));
+  if (placeholder) opts.unshift(new Option(placeholder, ""));
+  sel.replaceChildren(...opts);
+  sel.value = value === null ? "hold" : value === "" ? "" : String(value);
+  return sel;
+}
+const planValue = (sel) => (sel.value === "hold" ? null : Number(sel.value));
 
 function fillRules(c) {
   state.cfg = c;
@@ -151,22 +174,14 @@ function fillRules(c) {
   const preset = [...$("sch-preset").options].find((o) => Number(o.value) === c.every);
   $("sch-preset").value = preset && !state.customEvery ? preset.value : "custom";
   $("sch-order").value = c.order;
-  $("sch-window").checked = c.window;
-  $("sch-start").value = c.start;
-  $("sch-end").value = c.end;
   $("sch-timelist").replaceChildren(...c.times.map((t) => {
     const b = make("button", "", `${t} ×`);
     b.setAttribute("aria-label", `Remove ${t}`);
     b.onclick = () => saveRules({ times: c.times.filter((x) => x !== t) });
     return b;
   }));
-  $("sch-days").replaceChildren(...DAYS.map((name, d) => {
-    const b = make("button", "", name);
-    b.setAttribute("aria-pressed", c.days.includes(d));
-    b.onclick = () => saveRules({ days: c.days.includes(d) ? c.days.filter((x) => x !== d) : [...c.days, d] });
-    return b;
-  }));
   showRuleParts();
+  fillPlan(c);
 }
 
 // Show only the controls that matter for the chosen mode. Driven by the form itself, so it is right
@@ -175,8 +190,39 @@ function showRuleParts() {
   $("sch-interval").hidden = $("sch-mode").value !== "interval";
   $("sch-times").hidden = $("sch-mode").value !== "times";
   $("sch-custom").hidden = $("sch-preset").value !== "custom";
-  for (const id of ["sch-start", "sch-end"]) $(id).disabled = !$("sch-window").checked;
-  $("sch-days").hidden = !$("sch-window").checked;
+}
+
+function fillPlan(c) {
+  fillSelect($("otherwise"), c.otherwise, { hold: true });
+  $("plan-summary").textContent = c.scenes.length ? `· ${c.scenes.length} scene${c.scenes.length > 1 ? "s" : ""}` : "· none";
+  $("scenes").replaceChildren(...c.scenes.map((sc, i) => {
+    const row = make("div", "scene line");
+    const edit = (patch) => saveRules({ scenes: c.scenes.map((x, j) => (j === i ? { ...x, ...patch } : x)) });
+    const days = make("span", "chips");
+    DAYS.forEach((name, d) => {
+      const b = make("button", "", name.slice(0, 2));
+      b.title = name;
+      b.setAttribute("aria-label", name);
+      b.setAttribute("aria-pressed", sc.days.includes(d));
+      b.onclick = () => edit({ days: sc.days.includes(d) ? sc.days.filter((x) => x !== d) : [...sc.days, d] });
+      days.append(b);
+    });
+    const time = (key, label) => {
+      const input = make("input");
+      input.type = "time";
+      input.value = sc[key];
+      input.setAttribute("aria-label", label);
+      input.onchange = () => input.value && edit({ [key]: input.value });
+      return input;
+    };
+    const who = fillSelect(make("select"), sc.playlist, { hold: true });
+    who.setAttribute("aria-label", "Plays");
+    who.onchange = () => edit({ playlist: planValue(who) });
+    const del = make("button", "", "Remove");
+    del.onclick = () => saveRules({ scenes: c.scenes.filter((_, j) => j !== i) });
+    row.append(days, time("start", "From"), make("span", "", "to"), time("end", "Until"), make("span", "", "plays"), who, del);
+    return row;
+  }));
 }
 
 async function saveRules(change = {}) {
@@ -184,23 +230,26 @@ async function saveRules(change = {}) {
     enabled: $("sch-on").checked, mode: $("sch-mode").value, order: $("sch-order").value,
     every: $("sch-preset").value === "custom"
       ? Number($("sch-every").value) * Number($("sch-unit").value) / 60 : Number($("sch-preset").value),
-    window: $("sch-window").checked, start: $("sch-start").value, end: $("sch-end").value,
+    otherwise: planValue($("otherwise")),
     tz: Intl.DateTimeFormat().resolvedOptions().timeZone };
   try {
     await api("/api/schedule/settings", { method: "PUT", body: c });
     $("sch-msg").textContent = "Saved.";
-    await renderSchedule();
   } catch (e) {
     $("sch-msg").textContent = e.message;
   }
-}
-
-async function queueCall(path, options = { method: "POST" }) {
-  try { await api(path, options); } catch (e) { $("nowmsg").textContent = e.message; }
   await renderSchedule();
 }
 
-const queueIds = () => Array.from($("queue").children, (r) => r.dataset.id);
+async function queueCall(path, options = { method: "POST" }) {
+  const join = path.includes("?") ? "&" : "?";
+  try { await api(`${path}${state.playing ? `${join}playlist=${state.playing}` : ""}`, options); }
+  catch (e) { $("nowmsg").textContent = e.message; }
+  await renderSchedule();
+}
+
+const queueRows = () => Array.from($("queue").querySelectorAll(".qrow"));
+const queueIds = () => queueRows().map((r) => r.dataset.id);
 const saveOrder = () => queueCall("/api/schedule/order", { method: "PUT", body: { ids: queueIds() } });
 
 function queueRow(w, i, count) {
@@ -235,11 +284,22 @@ function queueRow(w, i, count) {
   btn("Move up", move(-1), i === 0);
   btn("Move down", move(1), i === count - 1);
   btn("Look and timing…", () => openLook(w));
-  btn("Leave out of rotation",
+  btn("Leave out of this playlist",
     () => queueCall(`/api/schedule/leave-out/${encodeURIComponent(w.id)}`, { method: "PUT" }));
-  const act = menu;
-  row.append(img, text, when, act);
+  row.append(img, text, when, menu);
   return row;
+}
+
+function showPlaying(s) {
+  const p = s.playlist;
+  state.playing = p?.id ?? null;
+  const why = { override: " · picked by you, until the day plan moves on", scene: " · from the day plan", default: "" }[s.why];
+  $("playingname").textContent = p ? `Playing: ${p.name}${why}` : "On hold: nothing changes right now";
+  fillSelect($("switchto"), "", { placeholder: "Play a playlist now…" });
+  $("backtoplan").hidden = s.why !== "override";
+  $("laternote").hidden = !s.later;
+  if (s.later) $("laternote").textContent = `At ${WHEN.format(new Date(s.later.at * 1000))}, ${s.later.playlist?.name ?? "another playlist"} takes over.`;
+  $("queuehead").textContent = p ? `Up next from ${p.name}` : "Up next";
 }
 
 async function renderSchedule() {
@@ -248,7 +308,10 @@ async function renderSchedule() {
   try { s = await api("/api/schedule"); } catch (e) { $("note").textContent = e.message; return; }
   if (run !== state.run) return;
   state.shownId = s.now?.id;
-  if (!$("rules").contains(document.activeElement)) fillRules(s.config); else state.cfg = s.config;
+  state.playlists = s.playlists;
+  const typing = document.activeElement?.matches?.("#schedule input[type=number], #schedule input[type=time]");
+  if (typing) state.cfg = s.config; else fillRules(s.config);
+  showPlaying(s);
   $("next").textContent = headline(s);
   $("sch-summary").textContent = summary(s.config);
   $("nowshowing").textContent = s.now ? `On the TV now: ${s.now.title}${s.now.artist ? `, ${s.now.artist}` : ""}` : "";
@@ -257,7 +320,7 @@ async function renderSchedule() {
   if (s.total > s.upcoming.length) $("queue").append(make("p", "dim", `…and ${s.total - s.upcoming.length} more after these.`));
   const out = s.left_out;
   $("leftout").hidden = !out.length;
-  $("leftoutcount").textContent = `Left out of rotation (${out.length})`;
+  $("leftoutcount").textContent = `Left out of ${s.playlist?.name ?? "this playlist"} (${out.length})`;
   $("leftoutlist").replaceChildren(...out.map((w) => {
     const row = make("div", "qrow");
     const text = make("div", "qtext");
@@ -267,6 +330,142 @@ async function renderSchedule() {
     row.append(text, b);
     return row;
   }));
+}
+
+$("switchto").onchange = async () => {
+  if (!$("switchto").value) return;
+  try { await api("/api/schedule/override", { method: "PUT", body: { playlist: Number($("switchto").value) } }); }
+  catch (e) { $("nowmsg").textContent = e.message; }
+  renderSchedule();
+};
+$("backtoplan").onclick = async () => { await api("/api/schedule/override", { method: "DELETE" }); renderSchedule(); };
+$("addscene").onclick = () => {
+  const other = state.playlists.find((p) => p.id !== 1) || state.playlists[0];
+  saveRules({ scenes: [...state.cfg.scenes, { days: [0, 1, 2, 3, 4, 5, 6], start: "18:00", end: "23:00", playlist: other.id }] });
+};
+$("otherwise").onchange = () => saveRules();
+
+// ---- Playlists ----
+function setTab(tab) {
+  state.tab = tab;
+  for (const b of $("tabs").children) b.setAttribute("aria-pressed", b.dataset.tab === (tab === "playlist" ? "playlists" : tab));
+  $("grid").replaceChildren();
+  load();
+}
+
+async function renderPlaylists() {
+  const { playlists } = await api("/api/playlists");
+  state.playlists = playlists;
+  $("pllist").replaceChildren(...playlists.map((p) => {
+    const row = make("div", "qrow");
+    const text = make("div", "qtext");
+    text.append(make("strong", "", p.name), make("small", "", `${p.count} work${p.count === 1 ? "" : "s"} · ${ruleText(p)}`));
+    const open = make("button", "", "Open");
+    open.onclick = () => { state.playlistId = p.id; setTab(p.id === 1 ? "favorites" : "playlist"); };
+    const play = make("button", "", "Play now");
+    play.title = "Play this until the day plan moves on";
+    play.onclick = async () => {
+      try { await api("/api/schedule/override", { method: "PUT", body: { playlist: p.id } }); setTab("schedule"); }
+      catch (e) { $("plmsg").textContent = e.message; }
+    };
+    const set = make("button", "", "Settings");
+    set.onclick = () => openPlaylistSettings(p);
+    row.append(text, open, play, set);
+    return row;
+  }));
+}
+
+$("addpl").onclick = async () => {
+  const name = $("newpl").value.trim();
+  if (!name) return;
+  try {
+    await api("/api/playlists", { method: "POST", body: { name } });
+    $("newpl").value = "";
+    $("plmsg").textContent = "";
+    renderPlaylists();
+  } catch (e) { $("plmsg").textContent = e.message; }
+};
+$("newpl").onkeydown = (e) => { if (e.key === "Enter") $("addpl").click(); };
+$("plback").onclick = () => setTab("playlists");
+$("plsettings").onclick = () => openPlaylistSettings(state.playlists.find((p) => p.id === state.playlistId));
+
+let editing = null, confirmDelete = false;
+function openPlaylistSettings(p) {
+  editing = p;
+  confirmDelete = false;
+  $("plset-title").textContent = p.name;
+  $("plset-name").value = p.name;
+  $("plset-name").disabled = p.id === 1;
+  const every = [...$("sch-preset").options].filter((o) => o.value !== "custom").map((o) => new Option(`Every ${o.text}`, o.value));
+  if (p.every && !every.some((o) => Number(o.value) === p.every)) every.push(new Option(`Every ${hours(p.every)}`, String(p.every)));
+  $("plset-every").replaceChildren(new Option("Same as the schedule", ""), ...every);
+  $("plset-every").value = p.every ? String(p.every) : "";
+  $("plset-order").value = p.ordering || "";
+  $("plset-delete").hidden = p.id === 1;
+  $("plset-delete").textContent = "Delete playlist";
+  $("plset-msg").textContent = "";
+  $("plset").showModal();
+}
+$("plset-close").onclick = () => $("plset").close();
+$("plset-save").onclick = async () => {
+  const body = { every: $("plset-every").value ? Number($("plset-every").value) : null, ordering: $("plset-order").value || null };
+  if (editing.id !== 1) body.name = $("plset-name").value.trim();
+  try {
+    const p = await api(`/api/playlists/${editing.id}`, { method: "PUT", body });
+    $("plset").close();
+    if (state.tab === "playlist") { $("pltitle").textContent = p.name; await renderPlaylistHead(); }
+    else if (state.tab === "playlists") renderPlaylists();
+    else if (state.tab === "schedule") renderSchedule();
+  } catch (e) { $("plset-msg").textContent = e.message; }
+};
+$("plset-delete").onclick = async () => {
+  if (!confirmDelete) {
+    confirmDelete = true;
+    $("plset-delete").textContent = "Really delete it? Its works stay in the catalog.";
+    return;
+  }
+  try {
+    await api(`/api/playlists/${editing.id}`, { method: "DELETE" });
+    $("plset").close();
+    setTab("playlists");
+  } catch (e) { $("plset-msg").textContent = e.message; }
+};
+async function renderPlaylistHead() {
+  state.playlists = (await api("/api/playlists")).playlists;
+  const p = state.playlists.find((x) => x.id === state.playlistId);
+  $("pltitle").textContent = p ? `${p.name} · ${ruleText(p)}` : "";
+}
+
+// "+ Playlist" in the artwork dialog: tick the playlists this work belongs to.
+function buildPlaylistMenu() {
+  const w = state.work;
+  const others = state.playlists.filter((p) => p.id !== 1);
+  const rows = others.map((p) => {
+    const inside = w.playlists.includes(p.id);
+    const b = make("button", "", `${inside ? "✓ " : ""}${p.name}`);
+    b.onclick = async () => {
+      await api(`/api/playlists/${p.id}/works/${encodeURIComponent(w.id)}`, { method: inside ? "DELETE" : "PUT" });
+      w.playlists = inside ? w.playlists.filter((x) => x !== p.id) : [...w.playlists, p.id];
+      buildPlaylistMenu();
+      if (state.tab === "playlist" && state.playlistId === p.id) load();
+    };
+    return b;
+  });
+  const input = make("input");
+  input.type = "text";
+  input.placeholder = "New playlist…";
+  input.maxLength = 60;
+  input.setAttribute("aria-label", "New playlist name");
+  const add = make("button", "", "Create and add");
+  add.onclick = async () => {
+    if (!input.value.trim()) return;
+    const p = await api("/api/playlists", { method: "POST", body: { name: input.value.trim() } });
+    await api(`/api/playlists/${p.id}/works/${encodeURIComponent(w.id)}`, { method: "PUT" });
+    state.playlists.push(p);
+    w.playlists = [...w.playlists, p.id];
+    buildPlaylistMenu();
+  };
+  $("plmenuitems").replaceChildren(...rows, input, add);
 }
 
 // One menu open at a time; a click elsewhere closes it.
@@ -446,6 +645,8 @@ async function open(id) {
   $("layouts").querySelector("[data-layout=fill]").disabled = !w.can_fill;
   $("fav").textContent = w.favorite ? "♥ Favorited" : "♡ Favorite";
   $("keep").hidden = !w.favorite;
+  $("plmenu").open = false;
+  buildPlaylistMenu();
   $("jobmsg").textContent = "";
   $("similar").replaceChildren(...w.similar.map(card));
   $("morehead").hidden = !w.similar.length;
@@ -481,13 +682,7 @@ $("shuffle").onclick = () => {
 };
 $("artist").onclick = () => { state.artist = ""; load(); };
 $("more").onclick = () => load(false);
-$("tabs").onclick = (e) => {
-  if (!e.target.dataset.tab) return;
-  state.tab = e.target.dataset.tab;
-  for (const b of $("tabs").children) b.setAttribute("aria-pressed", b === e.target);
-  $("grid").replaceChildren();
-  load();
-};
+$("tabs").onclick = (e) => { if (e.target.dataset.tab) setTab(e.target.dataset.tab); };
 $("close").onclick = () => $("detail").close();
 $("detail").onclose = () => state.opening++;
 // A click on the backdrop targets the dialog itself, as does one on its padding, so check where it was.
@@ -556,6 +751,7 @@ $("pair").onclick = async () => {
     $("shelves").append(b);
   }
   state.matColors = meta.mats;
+  state.playlists = (await api("/api/playlists")).playlists;
   for (const [name, color] of Object.entries(meta.mats)) {
     const b = document.createElement("button");
     b.dataset.mat = name; b.title = name; b.setAttribute("aria-label", `${name} mat`);

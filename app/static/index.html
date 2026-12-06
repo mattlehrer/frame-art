@@ -17,6 +17,7 @@
   <nav id="tabs">
     <button data-tab="discover" aria-pressed="true">Discover</button>
     <button data-tab="favorites">Favorites</button>
+    <button data-tab="playlists">Playlists</button>
     <button data-tab="schedule">Schedule</button>
     <button data-tab="history">Recent</button>
   </nav>
@@ -40,6 +41,12 @@
   <section id="schedule" hidden>
     <p id="next"></p>
     <p id="nowshowing"></p>
+    <div class="row" id="playing">
+      <strong id="playingname"></strong>
+      <select id="switchto" aria-label="Play a playlist now"></select>
+      <button id="backtoplan" hidden>Back to the day plan</button>
+    </div>
+    <p id="laternote" class="dim" hidden></p>
     <div class="row">
       <button id="changenow">Change now</button>
       <span id="nowmsg" role="status"></span>
@@ -78,26 +85,59 @@
           <option value="stale">Longest since shown first</option>
         </select>
       </label>
-      <div class="line">
-        <label><input id="sch-window" type="checkbox"> Only change between</label>
-        <input id="sch-start" type="time" aria-label="From">
-        <span>and</span>
-        <input id="sch-end" type="time" aria-label="Until">
-      </div>
-      <div id="sch-days" class="chips"></div>
       <p id="sch-msg" role="status"></p>
     </details>
-    <h3>Up next</h3>
+    <details id="plan" class="panel">
+      <summary>Day plan <span id="plan-summary"></span></summary>
+      <p class="dim">Choose what plays at different times. The first scene that matches wins, and a scene
+        changes the picture the moment it starts. Hold means nothing changes.</p>
+      <div id="scenes"></div>
+      <button id="addscene">Add a scene</button>
+      <label class="line">Otherwise <select id="otherwise" aria-label="What plays outside every scene"></select></label>
+    </details>
+    <h3 id="queuehead">Up next</h3>
     <div id="queue"></div>
     <details id="leftout" hidden>
       <summary id="leftoutcount"></summary>
       <div id="leftoutlist"></div>
     </details>
   </section>
+  <section id="playlists" hidden>
+    <div class="line">
+      <input id="newpl" type="text" maxlength="60" placeholder="New playlist name" aria-label="New playlist name">
+      <button id="addpl">Create</button>
+      <span id="plmsg" role="status"></span>
+    </div>
+    <div id="pllist"></div>
+  </section>
+  <div id="plhead" class="row" hidden>
+    <button id="plback">← All playlists</button>
+    <strong id="pltitle"></strong>
+    <button id="plsettings">Settings</button>
+  </div>
   <p id="note"></p>
   <ul id="grid"></ul>
   <button id="more" hidden>Load more</button>
 </main>
+<dialog id="plset">
+  <button id="plset-close" aria-label="Close">×</button>
+  <h2 id="plset-title">Playlist settings</h2>
+  <label class="line">Name <input id="plset-name" type="text" maxlength="60"></label>
+  <label class="line">Change <select id="plset-every"></select></label>
+  <label class="line">Order
+    <select id="plset-order">
+      <option value="">Same as the schedule</option>
+      <option value="sequence">As added</option>
+      <option value="shuffle">Shuffle, no repeats until all have shown</option>
+      <option value="stale">Longest since shown first</option>
+    </select>
+  </label>
+  <div class="row actions">
+    <button id="plset-save" class="primary">Save</button>
+    <button id="plset-delete">Delete playlist</button>
+  </div>
+  <p id="plset-msg" role="status"></p>
+</dialog>
 <dialog id="look">
   <button id="look-close" aria-label="Close">×</button>
   <h2 id="look-title"></h2>
@@ -134,6 +174,10 @@
     <button id="show" class="primary">Show on TV</button>
     <button id="fav">♡ Favorite</button>
     <button id="keep" hidden>Use this look for rotation</button>
+    <details class="menu" id="plmenu">
+      <summary>+ Playlist</summary>
+      <div class="menuitems" id="plmenuitems"></div>
+    </details>
     <a id="page" target="_blank" rel="noopener">Museum page</a>
   </div>
   <p id="jobmsg" role="status"></p>

@@ -8,10 +8,12 @@ A home-network web app for choosing museum art and showing it on a Samsung Frame
 - Hides works that would not look good at 3840×2160.
 - Renders the exact picture the TV shows: filling the screen, or on a mat. Nothing is stretched.
 - Waits if someone is watching TV, and only deletes images it uploaded itself.
-- Favorites, recently shown, and optional rotation through favorites (off by default). The Schedule tab
-  controls it: change every N minutes/hours/days or at set clock times, only inside chosen hours and
-  days, in order, shuffled or longest-since-shown. You can reorder, skip or leave out upcoming works, and set
-  each one's layout, mat, crop and how long it stays up.
+- Favorites, recently shown, and optional rotation (off by default). The Schedule tab controls it: change
+  every N minutes/hours/days or at set clock times, in order, shuffled or longest-since-shown. You can reorder,
+  skip or leave out upcoming works, and set each one's layout, mat, crop and how long it stays up.
+- Playlists: make your own lists besides Favorites. Each can have its own interval and order. A day plan
+  picks what plays when ("weekdays 7-10 am: Bright", "evenings: Dark portraits", or hold overnight), and a
+  scene starting changes the picture at once. Or pick a playlist by hand until the day plan moves on.
 
 There are no logins: anyone who can reach the app can use it. Do not expose it to the internet.
 
@@ -50,7 +52,7 @@ Tests need no TV and no `TV_HOST`. The layout:
 |---|---|
 | `app/main.py` | HTTP API |
 | `app/tv.py`, `app/display.py` | TV connection; uploading, showing and rotation |
-| `app/schedule.py` | Rotation rules and the arithmetic of when the next change happens |
+| `app/schedule.py` | Rotation rules, the day plan, and the arithmetic of when the next change happens |
 | `app/sources/`, `app/indexer.py` | One module per museum, and the background catalog sync |
 | `app/search.py`, `app/artists.py` | Search, shelves and artist matching |
 | `app/fit.py`, `app/images.py` | Fit rules and rendering |
