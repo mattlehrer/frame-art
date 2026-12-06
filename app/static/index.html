@@ -17,6 +17,7 @@
   <nav id="tabs">
     <button data-tab="discover" aria-pressed="true">Discover</button>
     <button data-tab="favorites">Favorites</button>
+    <button data-tab="schedule">Schedule</button>
     <button data-tab="history">Recent</button>
   </nav>
   <div id="controls">
@@ -45,6 +46,10 @@
   </div>
 </header>
 <main>
+  <section id="schedule" hidden>
+    <p id="next"></p>
+    <p id="nowshowing"></p>
+  </section>
   <p id="note"></p>
   <ul id="grid"></ul>
   <button id="more" hidden>Load more</button>

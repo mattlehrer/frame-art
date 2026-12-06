@@ -144,6 +144,8 @@ def test_http_api():
         client.put("/api/favorites/cma:2")
         assert len(client.get("/api/favorites").json()["works"]) == 1
         assert client.put("/api/settings", json={"rotation_hours": 6}).json()["rotation_hours"] == 6
+        plan = client.get("/api/schedule").json()
+        assert plan["enabled"] and [w["id"] for w in plan["upcoming"]] == ["cma:2"] and plan["next_at"]
 
 
 def met_record(**extra):
@@ -250,3 +252,23 @@ def test_artist_view_lists_paintings_first():
     add(id="cma:1", year=1630, type="Print")
     add(id="cma:2", year=1660)
     assert [w["id"] for w in search.search(artist="Claude Monet")["works"]] == ["cma:2", "cma:1"]
+
+
+def test_rotation_walks_the_favorites_in_order_and_wraps():
+    from app.display import rotation_plan
+
+    for i, n in enumerate("abc"):
+        add(id=f"cma:{n}")
+        with db.connect() as con:
+            con.execute("INSERT INTO favorites VALUES (?,?)", (f"cma:{n}", i))
+    db.set_setting("rotation_hours", 1)
+    assert rotation_plan()["upcoming"] == ["cma:a", "cma:b", "cma:c"]
+    with db.connect() as con:
+        con.execute("INSERT INTO history (work_id,shown_at) VALUES ('cma:b', 100)")
+    assert rotation_plan()["upcoming"] == ["cma:c", "cma:a", "cma:b"][:3]
+    with db.connect() as con:  # something that is not a favorite is shown: carry on after b
+        con.execute("INSERT INTO history (work_id,shown_at) VALUES ('cma:zz', 200)")
+    assert rotation_plan()["upcoming"][0] == "cma:c"
+    with db.connect() as con:
+        con.execute("INSERT INTO history (work_id,shown_at) VALUES ('cma:c', 300)")
+    assert rotation_plan()["upcoming"] == ["cma:a", "cma:b", "cma:c"]

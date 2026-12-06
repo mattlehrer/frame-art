@@ -1,7 +1,6 @@
 """One worker that puts art on the TV: requests, retries, cleanup and rotation."""
 import hashlib
 import logging
-import random
 import threading
 import time
 from datetime import datetime
@@ -137,18 +136,36 @@ class Display:
             con.executemany("DELETE FROM uploads WHERE content_id=?", [(c,) for c in forget])
 
     def rotate(self):
-        hours = float(db.get_setting("rotation_hours", 0))
-        if hours <= 0 or self.pending or not self.tv.paired():
+        plan = rotation_plan()
+        if not plan["hours"] or self.pending or not self.tv.paired() or not plan["upcoming"]:
             return
-        with db.connect() as con:
-            last = con.execute("SELECT work_id, shown_at FROM history ORDER BY id DESC LIMIT 1").fetchone()
-            favorites = [r[0] for r in con.execute(
-                "SELECT f.work_id FROM favorites f JOIN works w ON w.id=f.work_id")]
-        since = max(last["shown_at"] if last else 0, float(db.get_setting("rotation_set", 0)))
-        if time.time() - since < hours * 3600:
+        if time.time() < plan["next_at"]:
             return
-        choices = [f for f in favorites if not last or f != last["work_id"]]
-        if not choices or self.tv.state() != "art":
+        if self.tv.state() != "art":
+            log.info("rotation is due but the TV is not in art mode")
             return
-        work = db.get_work(random.choice(choices))
+        work = db.get_work(plan["upcoming"][0])
+        log.info("rotating to %s", work["id"])
         self.request(work["id"], "fill" if work["fit"] == "full" else "mat", "ivory", 0.5)
+
+
+def rotation_plan(limit=12):
+    """What rotation does next. Favorites are shown in the order they were added, one after another
+    and starting over at the end, so the upcoming list is exact rather than a guess."""
+    hours = float(db.get_setting("rotation_hours", 0))
+    with db.connect() as con:
+        favorites = [r[0] for r in con.execute(
+            "SELECT f.work_id FROM favorites f JOIN works w ON w.id=f.work_id ORDER BY f.added, f.work_id")]
+        last = con.execute("SELECT work_id, shown_at FROM history ORDER BY id DESC LIMIT 1").fetchone()
+        # Carry on from the last favorite shown, even if someone showed something else in between.
+        marks = ",".join("?" * len(favorites))
+        last_fav = con.execute(
+            f"SELECT work_id FROM history WHERE work_id IN ({marks}) ORDER BY id DESC LIMIT 1",
+            favorites).fetchone() if favorites else None
+    start = favorites.index(last_fav[0]) + 1 if last_fav else 0
+    order = favorites[start:] + favorites[:start]
+    if last and order and order[0] == last["work_id"]:
+        order = order[1:]  # never "change" to what is already showing
+    since = max(last["shown_at"] if last else 0, float(db.get_setting("rotation_set", 0)))
+    return {"hours": hours, "since": since, "next_at": since + hours * 3600,
+            "upcoming": order[:limit], "favorites": len(favorites)}

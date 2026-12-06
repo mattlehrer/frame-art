@@ -41,6 +41,7 @@ async function load(reset = true) {
   const discover = state.tab === "discover";
   $("controls").hidden = !discover;
   $("rotation").hidden = state.tab !== "favorites";
+  $("schedule").hidden = state.tab !== "schedule";
   $("artist").hidden = !state.artist;
   $("artist").textContent = `${state.artist} ×`;
   $("artist").setAttribute("aria-label", `Stop showing only ${state.artist}`);
@@ -53,6 +54,7 @@ async function load(reset = true) {
     } else {
       data = await api(`/api/${state.tab}`);
     }
+    if (state.tab === "schedule") data = showSchedule(data);
   } catch (e) {
     $("note").textContent = e.message;
     return;
@@ -63,10 +65,33 @@ async function load(reset = true) {
   state.offset += data.works.length;
   const total = data.total ?? data.works.length;
   $("more").hidden = !discover || state.offset >= total || !data.works.length;
-  $("note").textContent = total ? `${total.toLocaleString()} works` : {
+  $("note").textContent = state.tab === "schedule" ? (total ? "Coming up" : "") : total ? `${total.toLocaleString()} works` : {
     discover: "Nothing found. The catalog may still be loading.",
     favorites: "No favorites yet. Open a work and tap Favorite.",
+    schedule: "",
     history: "Nothing has been shown yet." }[state.tab];
+}
+
+const WHEN = new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
+const EVERY = (h) => (h === 1 ? "every hour" : h === 24 ? "every day" : h === 168 ? "every week" : `every ${h} hours`);
+
+// The Schedule tab: when the next change is and the works lined up after it.
+function showSchedule(s) {
+  const at = (t) => (t * 1000 >= Date.now() ? WHEN.format(new Date(t * 1000))
+    : s.tv === "art" ? "any moment now" : "as soon as the TV is in art mode");
+  let next;
+  if (!s.favorites) next = "Rotation has nothing to show. Add some favorites first.";
+  else if (!s.enabled) next = "Rotation is off. Turn it on from the Favorites tab.";
+  else if (!s.upcoming.length) next = "Rotation has nothing new to change to: the only favorite is already showing.";
+  else {
+    next = `Changing ${EVERY(s.hours)}. Next change: ${at(s.next_at)}.`;
+    if (s.due && s.tv !== "art") next += ` It's due, but the TV isn't in art mode (${TV_TEXT[s.tv] || s.tv}).`;
+    else if (s.due && s.waiting) next += " Another request is still waiting to be shown.";
+  }
+  $("next").textContent = next;
+  $("nowshowing").textContent = s.now ? `On the TV now: ${s.now.title}${s.now.artist ? `, ${s.now.artist}` : ""}` : "";
+  const works = s.upcoming.map((w) => ({ ...w, date_text: s.enabled ? at(w.at) : "", artist: "" }));
+  return { works, total: works.length };
 }
 
 function updatePreview() {

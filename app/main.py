@@ -206,3 +206,26 @@ def put_settings(s: Settings):
     db.set_setting("rotation_hours", s.rotation_hours)
     db.set_setting("rotation_set", time.time())
     return get_settings()
+
+
+@app.get("/api/schedule")
+def schedule():
+    plan = display.rotation_plan()
+    now = time.time()
+    with db.connect() as con:
+        works = {r["id"]: dict(r) for r in con.execute(
+            f"SELECT {search.CARD} FROM works w WHERE w.id IN ({','.join('?' * len(plan['upcoming']))})",
+            plan["upcoming"])}
+        showing = con.execute(
+            f"SELECT {search.CARD}, h.shown_at FROM history h JOIN works w ON w.id=h.work_id "
+            "ORDER BY h.id DESC LIMIT 1").fetchone()
+    hours = plan["hours"]
+    # Each later change is one interval after the one before; a change that is already due happens
+    # as soon as the TV is in art mode.
+    first = max(plan["next_at"], now)
+    upcoming = [{**works[w], "at": first + i * hours * 3600} for i, w in enumerate(plan["upcoming"]) if w in works]
+    return {"hours": hours, "enabled": hours > 0, "favorites": plan["favorites"],
+            "now": dict(showing) if showing else None,
+            "due": hours > 0 and plan["next_at"] <= now, "next_at": plan["next_at"] if hours else None,
+            "tv": _tv_state["value"], "waiting": screen.pending is not None,
+            "upcoming": upcoming if hours else [dict(works[w]) for w in plan["upcoming"] if w in works]}
