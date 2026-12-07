@@ -2,6 +2,11 @@
 
 A home-network web app for choosing museum art and showing it on a Samsung Frame TV.
 
+<p align="center">
+  <img src="docs/desktop.png" alt="Frame Art on a desktop browser" width="640">
+  <img src="docs/mobile.png" alt="Frame Art on a phone" width="200">
+</p>
+
 ## What it does
 
 - Searches public-domain works from the Cleveland Museum of Art, the Art Institute of Chicago, the Met, the Rijksmuseum, the National Gallery of Art (Washington) and SMK (National Gallery of Denmark).
