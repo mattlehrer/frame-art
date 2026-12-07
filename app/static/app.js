@@ -632,6 +632,7 @@ const lookState = { w: null, layout: "", mat: null };
 function openLook(w) {
   Object.assign(lookState, { w, layout: w.look.layout || "", mat: w.look.mat });
   $("look-title").textContent = w.title;
+  $("look-title").classList.toggle("long", w.title.length > 120);
   $("look-pos").value = w.look.pos ?? 0.5;
   $("look-hold").value = w.hold_hours ?? "";
   $("look-holdnote").textContent = state.cfg.mode === "times" ? "Ignored while changing at set times." : "";
@@ -742,6 +743,7 @@ async function open(id) {
   Object.assign(state, { work: w, layout: w.fit === "full" ? "fill" : "mat", pos: 0.5 });
   $("pos").value = 0.5;
   $("title").textContent = w.title;
+  $("title").classList.toggle("long", w.title.length > 120);
   $("preview").alt = w.title;
   const rest = [w.date_text, w.medium, w.source_label].filter(Boolean).join(" · ");
   let who = w.artist;
@@ -773,10 +775,10 @@ async function poll() {
   try {
     const s = await api("/api/status");
     let text = TV_TEXT[s.tv] || s.tv;
-    if (s.last_shown) text += ` · last: ${s.last_shown.title}`;
     if (s.index.running) text += ` · indexing (${s.index.count.toLocaleString()} works)`;
     for (const c of Object.values(s.index.crawls || {}))
       text += ` · adding ${c.label} ${Math.floor((100 * c.done) / (c.total || 1))}%${c.paused ? " (paused)" : ""}`;
+    if (s.last_shown) text += ` · last: ${s.last_shown.title}`; // last, as a long title is cut off
     $("tvstatus").textContent = text;
     $("pair").hidden = s.paired;
     if (state.work && s.job.work_id === state.work.id) $("jobmsg").textContent = s.job.message;
