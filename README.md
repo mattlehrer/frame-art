@@ -3,8 +3,22 @@
 A home-network web app for choosing museum art and showing it on a Samsung Frame TV.
 
 <p align="center">
-  <img src="docs/desktop.png" alt="Frame Art on a desktop browser" width="640">
-  <img src="docs/mobile.png" alt="Frame Art on a phone" width="200">
+  <img src="docs/discover-desktop.png" alt="Searching the catalog" width="49%">
+  <img src="docs/detail-desktop.png" alt="A work shown on a mat, as it will look on the TV" width="49%">
+</p>
+
+|                                                                         |                                                                                                |
+| ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| **Search** six museums at once and see only works that suit the screen. | **Preview** the exact picture the TV will show: on a mat in any colour, or filling the screen. |
+| ![Playlists](docs/playlist-desktop.png)                                 | ![Schedule and day plan](docs/schedule-desktop.png)                                            |
+| **Playlists** of your own, each with its own interval and order.        | **Schedule** rotation, a day plan, and what's up next, which you can reorder or skip.          |
+
+Responsive, obviously:
+
+<p align="center">
+  <img src="docs/discover-mobile.png" alt="Discover on a phone" width="30%">
+  <img src="docs/detail-mobile.png" alt="A work on a phone" width="30%">
+  <img src="docs/schedule-mobile.png" alt="The schedule on a phone" width="30%">
 </p>
 
 ## What it does
@@ -53,15 +67,15 @@ Search results appear as the catalog is fetched from the museums, so a new insta
 
 Tests need no TV and no `TV_HOST`. The layout:
 
-| Path | Contents |
-|---|---|
-| `app/main.py` | HTTP API |
-| `app/tv.py`, `app/display.py` | TV connection; uploading, showing and rotation |
-| `app/schedule.py` | Rotation rules, the day plan, and the arithmetic of when the next change happens |
-| `app/sources/`, `app/indexer.py` | One module per museum, and the background catalog sync |
-| `app/search.py`, `app/artists.py` | Search, shelves and artist matching |
-| `app/fit.py`, `app/images.py` | Fit rules and rendering |
-| `app/static/` | Web page in plain HTML, CSS and JavaScript, with no build step |
+| Path                              | Contents                                                                         |
+| --------------------------------- | -------------------------------------------------------------------------------- |
+| `app/main.py`                     | HTTP API                                                                         |
+| `app/tv.py`, `app/display.py`     | TV connection; uploading, showing and rotation                                   |
+| `app/schedule.py`                 | Rotation rules, the day plan, and the arithmetic of when the next change happens |
+| `app/sources/`, `app/indexer.py`  | One module per museum, and the background catalog sync                           |
+| `app/search.py`, `app/artists.py` | Search, shelves and artist matching                                              |
+| `app/fit.py`, `app/images.py`     | Fit rules and rendering                                                          |
+| `app/static/`                     | Web page in plain HTML, CSS and JavaScript, with no build step                   |
 
 ## Notes for coding agents
 
@@ -86,19 +100,19 @@ Tests need no TV and no `TV_HOST`. The layout:
 
 ## Settings
 
-| Variable | Default | Meaning |
-|---|---|---|
-| `TV_HOST` | none, required | The Frame's IP address |
-| `TV_NAME` | `frame-art` | Name shown on the TV's Allow prompt |
-| `DATA_DIR` | `data` (`/data` in Docker) | Database, token and image cache |
-| `KEEP_UPLOADS` | `15` | App uploads kept on the TV |
-| `SYNC_HOURS` | `24` | How often the catalog refreshes |
-| `CACHE_MB` | `1024` | Image cache limit |
-| `MET_SCOPE` | `highlights,Paintings` | What to take from the Met; can add `Drawings`, `Prints`, `Photographs`. Empty turns it off |
-| `MET_PER_SECOND` | `0.5` | Met works checked per second. Faster than about 1 gets refused |
-| `RIJKS_SCOPE` | `top,paintings` | What to take from the Rijksmuseum; can add `drawings`. Empty turns it off |
-| `RIJKS_PER_SECOND` | `3` | Rijksmuseum image sizes checked per second |
-| `RECHECK_DAYS` | `90` | How long before a crawled work is checked again |
+| Variable           | Default                    | Meaning                                                                                    |
+| ------------------ | -------------------------- | ------------------------------------------------------------------------------------------ |
+| `TV_HOST`          | none, required             | The Frame's IP address                                                                     |
+| `TV_NAME`          | `frame-art`                | Name shown on the TV's Allow prompt                                                        |
+| `DATA_DIR`         | `data` (`/data` in Docker) | Database, token and image cache                                                            |
+| `KEEP_UPLOADS`     | `15`                       | App uploads kept on the TV                                                                 |
+| `SYNC_HOURS`       | `24`                       | How often the catalog refreshes                                                            |
+| `CACHE_MB`         | `1024`                     | Image cache limit                                                                          |
+| `MET_SCOPE`        | `highlights,Paintings`     | What to take from the Met; can add `Drawings`, `Prints`, `Photographs`. Empty turns it off |
+| `MET_PER_SECOND`   | `0.5`                      | Met works checked per second. Faster than about 1 gets refused                             |
+| `RIJKS_SCOPE`      | `top,paintings`            | What to take from the Rijksmuseum; can add `drawings`. Empty turns it off                  |
+| `RIJKS_PER_SECOND` | `3`                        | Rijksmuseum image sizes checked per second                                                 |
+| `RECHECK_DAYS`     | `90`                       | How long before a crawled work is checked again                                            |
 
 ## The Met
 
