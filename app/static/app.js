@@ -755,7 +755,13 @@ async function open(id) {
     who.onclick = () => showArtist(w.artist);
   }
   $("byline").replaceChildren(...(who ? [who, rest ? " · " : ""] : []), rest);
-  $("page").href = /^https:\/\//.test(w.page_url || "") ? w.page_url : "#";
+  const upload = w.source === "upload";
+  $("page").href = /^https?:\/\//.test(w.page_url || "") ? w.page_url : "#";
+  $("page").hidden = upload && !w.page_url;
+  $("page").textContent = upload ? "Source page" : "Museum page";
+  $("delete").hidden = !upload;
+  $("delete").textContent = "Delete upload";
+  delete $("delete").dataset.armed;
   $("layouts").querySelector("[data-layout=fill]").disabled = !w.can_fill;
   $("fav").textContent = w.favorite ? "♥ Favorited" : "♡ Favorite";
   $("keep").hidden = !w.favorite;
@@ -856,6 +862,146 @@ $("pair").onclick = async () => {
   try { await api("/api/tv/pair", { method: "POST" }); await poll(); }
   catch (e) { $("tvstatus").textContent = e.message; }
   $("pair").disabled = false;
+};
+
+// ---- Adding your own art ----
+const adding = { staged: null, run: 0 };
+
+function openAdd() {
+  adding.run++;  // a fetch still running from before belongs to that visit, not this one
+  adding.staged = null;
+  $("add-result").hidden = true;
+  $("add-msg").textContent = "";
+  $("add-url").value = "";
+  $("add").showModal();
+}
+
+async function stage(request) {
+  const run = ++adding.run;
+  $("add-result").hidden = true;
+  $("add-msg").textContent = "Checking how it fits…";
+  $("add-pick").disabled = $("add-fetch").disabled = true;
+  try {
+    const r = await request();
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Something went wrong.");
+    if (run !== adding.run) return;
+    adding.staged = data;
+    $("add-msg").textContent = "";
+    showStaged(data);
+  } catch (e) {
+    if (run === adding.run) $("add-msg").textContent = e.message;
+  } finally {
+    $("add-pick").disabled = $("add-fetch").disabled = false;
+  }
+}
+
+const stageFile = (file) => {
+  if (!file) return;
+  if (file.size > 80 * 1024 * 1024) { $("add-msg").textContent = "That file is too large (over 80 MB)."; return; }
+  stage(() => fetch(`/api/uploads/file?${new URLSearchParams({ name: file.name || "" })}`,
+    { method: "POST", body: file, headers: { "Content-Type": "application/octet-stream" } }));
+};
+const stageLink = (url) => stage(() => fetch("/api/uploads/link",
+  { method: "POST", body: JSON.stringify({ url }), headers: { "Content-Type": "application/json" } }));
+
+// The work on a black 16:9 screen. When filling would crop it, the part kept is outlined
+// and the rest shaded, so "loses 23%" becomes something you can see.
+function drawStaged(img, s) {
+  const c = $("add-canvas"), g = c.getContext("2d"), W = c.width, H = c.height;
+  g.fillStyle = "#000";
+  g.fillRect(0, 0, W, H);
+  const k = Math.min((W * 0.94) / img.width, (H * 0.94) / img.height);
+  const w = img.width * k, h = img.height * k, x = (W - w) / 2, y = (H - h) / 2;
+  g.drawImage(img, x, y, w, h);
+  if (!s.ok || !s.can_fill || s.crop_loss < 0.01) return;
+  const r = 16 / 9;
+  const cw = w / h > r ? h * r : w, ch = w / h > r ? h : w / r;
+  const cx = x + (w - cw) / 2, cy = y + (h - ch) / 2;
+  g.fillStyle = "rgb(0 0 0 / .6)";
+  g.fillRect(x, y, w, cy - y);
+  g.fillRect(x, cy + ch, w, y + h - cy - ch);
+  g.fillRect(x, cy, cx - x, ch);
+  g.fillRect(cx + cw, cy, x + w - cx - cw, ch);
+  g.setLineDash([8, 6]);
+  g.strokeStyle = "#fff";
+  g.lineWidth = 2;
+  g.strokeRect(cx, cy, cw, ch);
+}
+
+function showStaged(s) {
+  const img = new Image();
+  img.onload = () => drawStaged(img, s);
+  img.src = `/img/staged/${s.token}`;
+  $("add-verdict").className = `verdict ${s.level}`;
+  $("add-verdict").textContent = `${s.width} × ${s.height}. ${s.message}`;
+  const cropNote = s.ok && s.can_fill && s.crop_loss >= 0.01 ? "The outline shows what stays if it fills the screen. " : "";
+  $("add-note").textContent = cropNote + (s.note || "");
+  $("add-title").value = s.title || "";
+  $("add-artist").value = s.artist || "";
+  $("add-date").value = s.date_text || "";
+  $("add-save").disabled = !s.ok;
+  $("add-save").textContent = s.level === "soft" ? "Add anyway" : "Add";
+  $("add-existing").hidden = !s.existing;
+  if (s.existing) $("add-note").textContent = "This image has already been added. Adding it again updates its details.";
+  $("add-result").hidden = false;
+}
+
+$("addart").onclick = openAdd;
+$("add-close").onclick = () => $("add").close();
+$("add-pick").onclick = () => $("add-file").click();
+$("add-file").onchange = () => { stageFile($("add-file").files[0]); $("add-file").value = ""; };
+$("add-linkform").onsubmit = (e) => {
+  e.preventDefault();
+  const url = $("add-url").value.trim();
+  if (url) stageLink(url);
+};
+$("add").ondragover = (e) => { e.preventDefault(); $("add").classList.add("dragover"); };
+$("add").ondragleave = (e) => { if (e.target === $("add")) $("add").classList.remove("dragover"); };
+$("add").ondrop = (e) => {
+  e.preventDefault();
+  $("add").classList.remove("dragover");
+  const file = [...e.dataTransfer.files].find((f) => f.type.startsWith("image/") || /\.hei[cf]$/i.test(f.name));
+  if (file) return stageFile(file);
+  const url = e.dataTransfer.getData("text/uri-list") || e.dataTransfer.getData("text/plain");
+  if (/^https?:\/\//.test(url.trim())) { $("add-url").value = url.trim(); stageLink(url.trim()); }
+};
+$("add").onpaste = (e) => {
+  if (e.target.tagName === "INPUT") return; // typing or pasting into a field
+  const file = [...e.clipboardData.files].find((f) => f.type.startsWith("image/"));
+  if (file) { e.preventDefault(); stageFile(file); return; }
+  const text = e.clipboardData.getData("text/plain").trim();
+  if (/^https?:\/\//.test(text)) { e.preventDefault(); $("add-url").value = text; stageLink(text); }
+};
+$("add-save").onclick = async () => {
+  $("add-save").disabled = true;
+  try {
+    const { id } = await api("/api/uploads", { method: "POST", body: { token: adding.staged.token,
+      title: $("add-title").value, artist: $("add-artist").value, date_text: $("add-date").value } });
+    $("add").close();
+    if (state.tab === "discover") load();
+    Object.assign(state, { ids: [id], at: 0, fromGrid: false });
+    open(id);
+  } catch (e) {
+    $("add-msg").textContent = e.message;
+    $("add-save").disabled = false;
+  }
+};
+$("add-existing").onclick = () => {
+  const id = adding.staged.existing;
+  $("add").close();
+  Object.assign(state, { ids: [id], at: 0, fromGrid: false });
+  open(id);
+};
+// No alert box: the first press asks, the second deletes.
+$("delete").onclick = async () => {
+  const b = $("delete");
+  if (!b.dataset.armed) { b.dataset.armed = "1"; b.textContent = "Press again to delete it for everyone"; return; }
+  try {
+    await api(`/api/uploads/${encodeURIComponent(state.work.id)}`, { method: "DELETE" });
+    $("detail").close();
+    if (state.tab !== "schedule" && state.tab !== "playlists") load();
+  } catch (e) { $("jobmsg").textContent = e.message; }
 };
 
 (async () => {

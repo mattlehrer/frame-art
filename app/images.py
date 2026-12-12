@@ -2,11 +2,15 @@
 import hashlib
 import io
 import os
+import re
 import threading
 
+import pillow_heif
 from PIL import Image, ImageCms, ImageDraw, ImageOps
 
 from . import config, fit, net
+
+pillow_heif.register_heif_opener()  # iPhone photos
 
 MATS = {
     "ivory": (236, 231, 220),
@@ -22,7 +26,17 @@ _slots = threading.Semaphore(4)  # be gentle with the museums
 _session = net.session()
 
 
+def uploaded(url: str) -> bytes:
+    """Uploads live outside the cache, so trimming it never loses them."""
+    m = re.fullmatch(r"upload:([0-9a-f]{16}(?:\.thumb)?)", url)
+    if not m:
+        raise ValueError("not an uploaded image")
+    return (config.DATA_DIR / "uploads" / m[1]).read_bytes()
+
+
 def cached(url: str, bucket: str) -> bytes:
+    if url.startswith("upload:"):
+        return uploaded(url)
     directory = config.DATA_DIR / "cache" / bucket
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / hashlib.sha256(url.encode()).hexdigest()
@@ -72,7 +86,25 @@ def load(data: bytes) -> Image.Image:
                 ImageCms.createProfile("sRGB"), outputMode="RGB")
         except ImageCms.PyCMSError:
             pass
+    if img.mode.startswith("I") or img.mode == "F":
+        img = _to_8bit(img)
     return img.convert("RGB")
+
+
+def _to_8bit(img: Image.Image) -> Image.Image:
+    """Grayscale deeper than 8 bits, scaled to 0-255: converting it directly clips most of it to white."""
+    mode = img.mode
+    img = img.convert("F")
+    low, high = img.getextrema()
+    if mode == "I" and 0 <= low and high <= 255:
+        low, top = 0, 255        # 32-bit integers holding 8-bit values
+    elif mode != "F" and 0 <= low and high <= 65535:
+        low, top = 0, 65535      # 16-bit, the usual depth of scans and museum masters
+    elif mode == "F" and 0 <= low and high <= 1:
+        low, top = 0, 1.0        # float images usually run 0-1
+    else:
+        top = high if high > low else low + 1   # unknown range: stretch what is there
+    return img.point(lambda v: (v - low) * 255 / (top - low)).convert("L")
 
 
 def thumbnail(url: str) -> bytes:

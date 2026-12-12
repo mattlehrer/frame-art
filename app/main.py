@@ -4,13 +4,16 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException, Query, Response
+from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import artists, config, db, display, images, indexer, schedule, search, tv
+from . import artists, config, db, display, images, indexer, schedule, search, tv, uploads
 from .sources import SOURCES
+
+LABELS = {**{k: m.LABEL for k, m in SOURCES.items()}, uploads.SOURCE: uploads.LABEL}
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 STATIC = Path(__file__).parent / "static"
@@ -77,7 +80,7 @@ def work(work_id: str):
     w = work_or_404(work_id)
     with db.connect() as con:
         member = [r[0] for r in con.execute("SELECT playlist_id FROM playlist_items WHERE work_id=?", (work_id,))]
-    return {**w, "source_label": SOURCES[w["source"]].LABEL, "favorite": is_favorite(work_id), "playlists": member,
+    return {**w, "source_label": LABELS.get(w["source"], w["source"]), "favorite": is_favorite(work_id), "playlists": member,
             "similar": search.similar(w),
             "artist_searchable": bool(artists.key(w["artist"]))}
 
@@ -85,7 +88,7 @@ def work(work_id: str):
 @app.get("/api/meta")
 def meta():
     return {"shelves": [{"id": k, "label": v[0]} for k, v in search.SHELVES.items()],
-            "sources": [{"id": k, "label": m.LABEL} for k, m in SOURCES.items()],
+            "sources": [{"id": k, "label": label} for k, label in LABELS.items()],
             "mats": {k: "#%02x%02x%02x" % v for k, v in images.MATS.items()}}
 
 
@@ -515,3 +518,61 @@ def remove_from_playlist(pid: int, work_id: str):
         con.execute("DELETE FROM playlist_items WHERE playlist_id=? AND work_id=?", (pid, work_id))
         con.execute("DELETE FROM queue WHERE playlist_id=? AND work_id=?", (pid, work_id))
     return {"member": False}
+
+
+# ---- art people add themselves ----
+
+def _refused(fn, *args):
+    try:
+        return fn(*args)
+    except uploads.Refused as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@app.post("/api/uploads/file")
+async def stage_file(request: Request, name: str = Query("", max_length=300)):
+    """The body is the image itself, so no form parsing is needed."""
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > images.MAX_BYTES:
+            raise HTTPException(413, "That file is too large (over 80 MB).")
+    if not data:
+        raise HTTPException(422, "Choose an image first.")
+    return await run_in_threadpool(_refused, uploads.stage, bytes(data), uploads.title_from(name))
+
+
+class Link(BaseModel):
+    url: str = Field(min_length=1, max_length=4000)
+
+
+@app.post("/api/uploads/link")
+def stage_link(body: Link):
+    data, page, title, note = _refused(uploads.fetch_link, body.url)
+    return _refused(uploads.stage, data, title, page, note)
+
+
+@app.get("/img/staged/{token}")
+def staged(token: str):
+    try:
+        return _image(uploads.staged_thumb(token), max_age=3600)
+    except FileNotFoundError as e:
+        raise HTTPException(404, "That upload has expired.") from e
+
+
+class NewUpload(BaseModel):
+    token: str = Field(max_length=16)
+    title: str = Field("", max_length=300)
+    artist: str = Field("", max_length=200)
+    date_text: str = Field("", max_length=60)
+
+
+@app.post("/api/uploads", status_code=201)
+def add_upload(body: NewUpload):
+    return {"id": _refused(uploads.add, body.token, body.title, body.artist, body.date_text)}
+
+
+@app.delete("/api/uploads/{work_id}")
+def delete_upload(work_id: str):
+    _refused(uploads.delete, work_id)
+    return {"ok": True}

@@ -32,6 +32,7 @@
       <select id="source" aria-label="Museum"><option value="">All museums</option></select>
       <label><input id="full" type="checkbox"> Fills screen</label>
       <button id="shuffle">Surprise me</button>
+      <button id="addart">+ Add your own</button>
     </div>
     <button id="artist" hidden></button>
     <div id="shelves" class="chips"></div>
@@ -179,10 +180,43 @@
       <div class="menuitems" id="plmenuitems"></div>
     </details>
     <a id="page" target="_blank" rel="noopener">Museum page</a>
+    <button id="delete" hidden>Delete upload</button>
   </div>
   <p id="jobmsg" role="status"></p>
   <h3 id="morehead">More like this</h3>
   <ul id="similar"></ul>
+</dialog>
+<dialog id="add">
+  <button id="add-close" class="x" aria-label="Close">×</button>
+  <h2>Add your own art</h2>
+  <div class="advice">
+    <div class="frame169" aria-hidden="true"><span>16 : 9</span></div>
+    <p>Best: <strong>landscape, 3840 × 2160 or larger</strong>, and close to the TV's 16:9 shape, so it
+      fills the screen. Portrait and square works go on a mat. For a photo of a painting, crop
+      away the frame and the wall.</p>
+  </div>
+  <div class="row">
+    <input id="add-file" type="file" accept="image/*,.heic,.heif" hidden>
+    <button id="add-pick">Choose a file…</button>
+    <span class="dim">or drop or paste one here</span>
+  </div>
+  <form id="add-linkform" class="line">
+    <input id="add-url" type="url" placeholder="Link to an image or a page showing it" aria-label="Image or page link">
+    <button id="add-fetch">Fetch</button>
+  </form>
+  <p id="add-msg" role="status" class="dim"></p>
+  <div id="add-result" hidden>
+    <canvas id="add-canvas" width="800" height="450" aria-label="How the work fits the screen"></canvas>
+    <p id="add-verdict" class="verdict"></p>
+    <p id="add-note" class="dim"></p>
+    <label class="line">Title <input id="add-title" type="text" maxlength="300"></label>
+    <label class="line">Artist <input id="add-artist" type="text" maxlength="200" placeholder="optional"></label>
+    <label class="line">Date <input id="add-date" type="text" maxlength="60" placeholder="optional, such as 1890 or c. 1600"></label>
+    <div class="row actions">
+      <button id="add-save" class="primary">Add</button>
+      <button id="add-existing" hidden>Open it</button>
+    </div>
+  </div>
 </dialog>
 <script src="/static/app.js"></script>
 </body>

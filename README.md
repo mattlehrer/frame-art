@@ -25,6 +25,10 @@ Responsive, obviously:
 
 - Searches public-domain works from the Cleveland Museum of Art, the Art Institute of Chicago, the Met, the Rijksmuseum, the National Gallery of Art (Washington) and SMK (National Gallery of Denmark).
 - Hides works that would not look good at 3840×2160.
+- Add your own art from a file (JPEG, PNG, WebP, HEIC) or a link to an image or a page showing one.
+  Before adding, it shows how the picture will fit: whether it fills the screen, what a crop would
+  remove, and whether it is too small to look sharp. Links to Wikimedia Commons and IIIF images
+  (most museums) are swapped for the largest version available. Anyone can delete an upload.
 - Renders the exact picture the TV shows: filling the screen, or on a mat. Nothing is stretched.
 - Waits if someone is watching TV, and only deletes images it uploaded itself.
 - Favorites, recently shown, and optional rotation (off by default). The Schedule tab controls it: change
@@ -75,6 +79,7 @@ Tests need no TV and no `TV_HOST`. The layout:
 | `app/sources/`, `app/indexer.py`  | One module per museum, and the background catalog sync                           |
 | `app/search.py`, `app/artists.py` | Search, shelves and artist matching                                              |
 | `app/fit.py`, `app/images.py`     | Fit rules and rendering                                                          |
+| `app/uploads.py`                  | Adding your own art from files and links                                         |
 | `app/static/`                     | Web page in plain HTML, CSS and JavaScript, with no build step                   |
 
 ## Notes for coding agents
@@ -138,6 +143,10 @@ works only; some titles are only available in Danish.
 - **Full screen** by default when a 16:9 crop loses 8% or less.
 - **Matted** otherwise. Cropping to fill stays available when it loses 45% or less.
 - Works needing more than 1.3× enlargement, or with extreme shapes, are hidden.
+- Uploads are not hidden for softness: past 1.3× they get a warning and an "Add anyway". Past 3×
+  enlargement, or with extreme shapes, they are refused.
+- Links are fetched by the server, which refuses private, loopback and link-local addresses (checked on
+  every redirect and again on connect), so a link can't reach the TV or other machines on the network.
 
 ## License
 
