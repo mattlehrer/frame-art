@@ -85,7 +85,7 @@ class FakeTV:
 
 @pytest.fixture
 def screen(monkeypatch):
-    monkeypatch.setattr(images, "cached", lambda url, bucket: images.jpeg(Image.new("RGB", (340, 190))))
+    monkeypatch.setattr(images, "cached", lambda url, bucket, **kw: images.jpeg(Image.new("RGB", (340, 190))))
     monkeypatch.setattr(config, "KEEP_UPLOADS", 2)
     return display.Display(FakeTV())
 

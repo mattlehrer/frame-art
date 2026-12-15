@@ -70,6 +70,10 @@ class Display:
         try:
             self._set("working", "Preparing the picture…", req["work_id"])
             self._show(req)
+        except images.Cancelled:
+            # A newer request arrived; the loop wakes straight away to handle it.
+            log.info("dropped %s for a newer request", req["work_id"])
+            return
         except Exception as e:
             log.exception("could not show %s", req["work_id"])
             return self._finish(req, "error", f"Couldn't show it: {e}"[:200])
@@ -93,8 +97,12 @@ class Display:
             f"{work['image_url']}|{req['layout']}|{req['mat']}|{req['pos']:.3f}".encode()).hexdigest()
         content_id = self._already_uploaded(key)
         if not content_id:
-            src = images.load(images.cached(work["image_url"], "originals"))
+            superseded = lambda: self.pending is not req  # noqa: E731
+            src = images.load(images.cached(work["image_url"], "originals",
+                                            for_tv=True, stop=superseded))
             jpg = images.jpeg(images.render(src, req["layout"], req["mat"], req["pos"]))
+            if superseded():
+                raise images.Cancelled()
             image_date = caption(work)
             self._set("working", "Uploading to the TV…", work["id"])
             content_id = self.tv.upload(jpg, image_date)

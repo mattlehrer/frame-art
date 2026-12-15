@@ -4,8 +4,11 @@ import io
 import os
 import re
 import threading
+import time
 
 import pillow_heif
+import requests
+import urllib3
 from PIL import Image, ImageCms, ImageDraw, ImageOps
 
 from . import config, fit, net
@@ -23,7 +26,17 @@ MATS = {
 }
 MAX_BYTES = 80 * 1024 * 1024
 _slots = threading.Semaphore(4)  # be gentle with the museums
+# The TV worker gets its own slot, so a page full of hanging thumbnails can't hold up a picture.
+_tv_slot = threading.Semaphore(1)
+# A museum server can accept the connection and then never finish, so cap the whole download,
+# not only each read.
+DOWNLOAD_SECONDS = 60
+READ_SECONDS = 20
 _session = net.session()
+
+
+class Cancelled(Exception):
+    """The caller no longer wants this image."""
 
 
 def uploaded(url: str) -> bytes:
@@ -34,7 +47,9 @@ def uploaded(url: str) -> bytes:
     return (config.DATA_DIR / "uploads" / m[1]).read_bytes()
 
 
-def cached(url: str, bucket: str) -> bytes:
+def cached(url: str, bucket: str, *, for_tv=False, stop=None) -> bytes:
+    """The image at url, from the cache or downloaded. for_tv uses the TV worker's own slot;
+    stop() returning True abandons the download with Cancelled."""
     if url.startswith("upload:"):
         return uploaded(url)
     directory = config.DATA_DIR / "cache" / bucket
@@ -46,20 +61,45 @@ def cached(url: str, bucket: str) -> bytes:
         return data
     except FileNotFoundError:
         pass
-    with _slots, _session.get(url, timeout=90, stream=True) as r:
-        r.raise_for_status()
-        if not r.headers.get("Content-Type", "").startswith("image/"):
-            raise ValueError("the museum did not return an image")
-        buf = bytearray()
-        for chunk in r.iter_content(65536):
-            buf += chunk
-            if len(buf) > MAX_BYTES:
-                raise ValueError("image is too large")
+    buf = _download(url, _tv_slot if for_tv else _slots, stop or (lambda: False))
     tmp = path.with_suffix(f".{threading.get_ident()}.tmp")
     tmp.write_bytes(buf)
     tmp.replace(path)
     _trim()
     return bytes(buf)
+
+
+def _download(url, slots, stop) -> bytearray:
+    host = re.sub(r"^https?://([^/]+).*", r"\1", url)
+    with slots:
+        deadline = time.monotonic() + DOWNLOAD_SECONDS  # waiting for a slot doesn't count
+        try:
+            return _fetch(url, host, deadline, stop)
+        # read1 bypasses requests, so its timeouts arrive as urllib3's own errors.
+        except (requests.Timeout, requests.ConnectionError,
+                urllib3.exceptions.TimeoutError, urllib3.exceptions.ProtocolError) as e:
+            raise TimeoutError(f"{host} is not responding") from e
+
+
+def _fetch(url, host, deadline, stop) -> bytearray:
+    with _session.get(url, timeout=(10, READ_SECONDS), stream=True) as r:
+        r.raise_for_status()
+        if not r.headers.get("Content-Type", "").startswith("image/"):
+            raise ValueError("the museum did not return an image")
+        buf = bytearray()
+        # read1 returns whatever has arrived, so a server that trickles bytes can't keep
+        # one read going past the limits below (iter_content waits for a full chunk).
+        while chunk := r.raw.read1(65536, decode_content=True):
+            if stop():
+                raise Cancelled()
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"{host} took over {DOWNLOAD_SECONDS} s to send the image")
+            buf += chunk
+            if len(buf) > MAX_BYTES:
+                raise ValueError("image is too large")
+    if stop():
+        raise Cancelled()
+    return buf
 
 
 def _trim():
