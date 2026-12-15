@@ -8,6 +8,9 @@ DATA_DIR = Path(os.environ.get("DATA_DIR", "data"))
 KEEP_UPLOADS = int(os.environ.get("KEEP_UPLOADS", "15"))
 SYNC_HOURS = float(os.environ.get("SYNC_HOURS", "24"))
 CACHE_MB = int(os.environ.get("CACHE_MB", "1024"))
+# Museum images are fetched through this image cache (wsrv.nl), which keeps copies on a CDN
+# and shrinks thumbnails before they reach us. Empty fetches straight from the museums.
+IMAGE_PROXY = os.environ.get("IMAGE_PROXY", "https://wsrv.nl/").strip()
 # What to take from the Met: "highlights" and/or Paintings, Drawings, Prints, Photographs.
 MET_SCOPE = [s.strip() for s in os.environ.get("MET_SCOPE", "highlights,Paintings").split(",") if s.strip()]
 MET_PER_SECOND = max(0.1, float(os.environ.get("MET_PER_SECOND", "0.5")))  # works checked

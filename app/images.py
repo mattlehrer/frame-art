@@ -1,10 +1,12 @@
 """Downloading, caching and rendering artwork."""
 import hashlib
 import io
+import logging
 import os
 import re
 import threading
 import time
+import urllib.parse
 
 import pillow_heif
 import requests
@@ -33,6 +35,17 @@ _tv_slot = threading.Semaphore(1)
 DOWNLOAD_SECONDS = 60
 READ_SECONDS = 20
 _session = net.session()
+log = logging.getLogger(__name__)
+
+# What to ask the image cache for. Thumbnails stay big enough for the 1280px preview;
+# originals keep their size and are only re-encoded, at high quality, as JPEG.
+PROXY_PARAMS = {
+    "thumbs": "w=1280&h=1280&fit=inside&we&output=jpg&q=88",
+    "originals": "output=jpg&q=95",
+}
+# Hosts the image cache can't fetch from (the Art Institute wants its own header), learned as
+# we go, so they are not tried through it again.
+_direct_hosts: set[str] = set()
 
 
 class Cancelled(Exception):
@@ -61,7 +74,7 @@ def cached(url: str, bucket: str, *, for_tv=False, stop=None) -> bytes:
         return data
     except FileNotFoundError:
         pass
-    buf = _download(url, _tv_slot if for_tv else _slots, stop or (lambda: False))
+    buf = _download(url, bucket, _tv_slot if for_tv else _slots, stop or (lambda: False))
     tmp = path.with_suffix(f".{threading.get_ident()}.tmp")
     tmp.write_bytes(buf)
     tmp.replace(path)
@@ -69,23 +82,46 @@ def cached(url: str, bucket: str, *, for_tv=False, stop=None) -> bytes:
     return bytes(buf)
 
 
-def _download(url, slots, stop) -> bytearray:
+def proxied(url: str, bucket: str) -> str | None:
+    """The image cache's address for url, or None to fetch it directly."""
+    host = urllib.parse.urlsplit(url).hostname or ""
+    if not config.IMAGE_PROXY or host in _direct_hosts or not url.startswith(("http://", "https://")):
+        return None
+    return f"{config.IMAGE_PROXY}?url={urllib.parse.quote(url, safe='')}&{PROXY_PARAMS[bucket]}"
+
+
+def _download(url, bucket, slots, stop) -> bytearray:
     host = re.sub(r"^https?://([^/]+).*", r"\1", url)
-    with slots:
-        deadline = time.monotonic() + DOWNLOAD_SECONDS  # waiting for a slot doesn't count
-        try:
-            return _fetch(url, host, deadline, stop)
-        # read1 bypasses requests, so its timeouts arrive as urllib3's own errors.
-        except (requests.Timeout, requests.ConnectionError,
-                urllib3.exceptions.TimeoutError, urllib3.exceptions.ProtocolError) as e:
-            raise TimeoutError(f"{host} is not responding") from e
+    with slots:  # the time limits below start once there is a slot
+        if via := proxied(url, bucket):
+            try:
+                # Half the time, so a museum the cache can't reach still gets its own try.
+                return _get(via, "the image cache", time.monotonic() + DOWNLOAD_SECONDS / 2, stop)
+            except Cancelled:
+                raise
+            except Exception as e:
+                if isinstance(e, requests.HTTPError) and re.search(r"error: 40[13]", e.response.text):
+                    _direct_hosts.add(urllib.parse.urlsplit(url).hostname)
+                log.info("image cache failed for %s, fetching directly: %s", url, e)
+        return _get(url, host, time.monotonic() + DOWNLOAD_SECONDS, stop)
+
+
+def _get(url, host, deadline, stop) -> bytearray:
+    try:
+        return _fetch(url, host, deadline, stop)
+    # read1 bypasses requests, so its timeouts arrive as urllib3's own errors.
+    except (requests.Timeout, requests.ConnectionError,
+            urllib3.exceptions.TimeoutError, urllib3.exceptions.ProtocolError) as e:
+        raise TimeoutError(f"{host} is not responding") from e
 
 
 def _fetch(url, host, deadline, stop) -> bytearray:
     with _session.get(url, timeout=(10, READ_SECONDS), stream=True) as r:
-        r.raise_for_status()
+        if r.status_code >= 400:
+            r.content  # noqa: B018 - the image cache explains its errors in the body
+            r.raise_for_status()
         if not r.headers.get("Content-Type", "").startswith("image/"):
-            raise ValueError("the museum did not return an image")
+            raise ValueError(f"{host} did not return an image")
         buf = bytearray()
         # read1 returns whatever has arrived, so a server that trickles bytes can't keep
         # one read going past the limits below (iter_content waits for a full chunk).

@@ -113,6 +113,7 @@ Tests need no TV and no `TV_HOST`. The layout:
 | `KEEP_UPLOADS`     | `15`                       | App uploads kept on the TV                                                                 |
 | `SYNC_HOURS`       | `24`                       | How often the catalog refreshes                                                            |
 | `CACHE_MB`         | `1024`                     | Image cache limit                                                                          |
+| `IMAGE_PROXY`      | `https://wsrv.nl/`         | Image cache that museum images are fetched through; empty fetches them directly            |
 | `MET_SCOPE`        | `highlights,Paintings`     | What to take from the Met; can add `Drawings`, `Prints`, `Photographs`. Empty turns it off |
 | `MET_PER_SECOND`   | `0.5`                      | Met works checked per second. Faster than about 1 gets refused                             |
 | `RIJKS_SCOPE`      | `top,paintings`            | What to take from the Rijksmuseum; can add `drawings`. Empty turns it off                  |
