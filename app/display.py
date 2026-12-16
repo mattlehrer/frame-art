@@ -1,13 +1,22 @@
 """One worker that puts art on the TV: requests, retries, cleanup and rotation."""
 import hashlib
 import logging
+import sys
 import threading
 import time
+import traceback
+from contextlib import contextmanager
 
 from . import config, db, images, schedule
 
 log = logging.getLogger("display")
 RETRY_SECONDS = 30
+# Every step now has its own limit (downloads in images, TV calls in tv), all well under this.
+# Past it, something unforeseen has the worker stuck, so the watchdog gives up on it.
+STUCK_SECONDS = 300
+WATCH_SECONDS = 10
+# Rotation moves past a work whose image failed to download or render for this long.
+FAILED_SECONDS = 6 * 3600
 MESSAGES = {
     "tv": "Someone is watching TV. It will appear when art mode is back.",
     "on": "Waiting for art mode.",
@@ -28,7 +37,13 @@ class Display:
     def __init__(self, tv):
         self.tv = tv
         self.pending = None
-        self.job = {"state": "idle", "message": "", "work_id": None}
+        self.job = {"state": "idle", "message": "", "work_id": None, "stage": None, "since": time.time()}
+        self.worker = None
+        self.restarts = 0
+        self.failed = {}   # work_id -> when its image last failed
+        self._busy = None  # what the worker is doing, and since when (monotonic)
+        self._gen = 0
+        self._stopped = threading.Event()
         self._wake = threading.Event()
         self._lock = threading.Lock()
 
@@ -37,23 +52,106 @@ class Display:
         with self._lock:
             self.pending = {"work_id": work_id, "layout": layout, "mat": mat, "pos": pos}
             self._set("queued", "Sending to the TV…", work_id)
+        log.info("%s: requested (%s, %s, %.3f)", work_id, layout, mat, pos)
         self._wake.set()
 
-    def _set(self, state, message, work_id):
-        self.job = {"state": state, "message": message, "work_id": work_id}
+    def _set(self, state, message, work_id, stage=None):
+        self.job = {"state": state, "message": message, "work_id": work_id, "stage": stage, "since": time.time()}
 
     def start(self):
-        threading.Thread(target=self._loop, daemon=True, name="display").start()
+        self._spawn()
+        threading.Thread(target=self._watch, daemon=True, name="display-watchdog").start()
 
-    def _loop(self):
-        while True:
+    def stop(self):
+        """Let the worker and watchdog end (tests)."""
+        self._stopped.set()
+        self._gen += 1
+        self._wake.set()
+
+    def _spawn(self):
+        self._gen += 1
+        self.worker = threading.Thread(target=self._loop, args=(self._gen,), daemon=True,
+                                       name=f"display-{self._gen}")
+        self.worker.start()
+
+    def _loop(self, gen):
+        while gen == self._gen:  # a worker the watchdog replaced stops here, if it ever returns
             try:
                 self.step()
-                self.rotate()
+                if gen == self._gen:
+                    self.rotate()
             except Exception:
                 log.exception("display worker")
+            if gen != self._gen:
+                break  # without touching _wake, which belongs to the new worker
             self._wake.wait(RETRY_SECONDS)
             self._wake.clear()
+
+    @contextmanager
+    def _stage(self, name, req=None, message=None, quiet=False):
+        """One step of the work, logged with how long it took, and watched for hangs.
+        quiet logs a step that is repeated every half minute only when it fails or is slow."""
+        if req is not None:
+            req["stage"] = name
+            if message:
+                with self._lock:
+                    if self.pending is req:  # a newer request keeps its own status
+                        self._set("working", message, req["work_id"], name)
+        mine = threading.current_thread() is self.worker
+        started = time.monotonic()
+        if mine:
+            self._busy = {"stage": name, "work_id": req and req["work_id"], "since": started}
+        what = f"{req['work_id']}: {name}" if req else name
+        try:
+            yield
+        except Exception as e:
+            log.info("%s failed after %.1f s: %s", what, time.monotonic() - started, type(e).__name__)
+            raise
+        else:
+            took = time.monotonic() - started
+            if not quiet or took > 5:
+                log.info("%s took %.1f s", what, took)
+        finally:
+            if mine and threading.current_thread() is self.worker:
+                self._busy = None
+
+    def _watch(self):
+        while not self._stopped.wait(WATCH_SECONDS):
+            try:
+                self.check_stuck()
+            except Exception:
+                log.exception("display watchdog")
+
+    def check_stuck(self, now=None):
+        """Replace a worker stuck in one step for too long. Returns True if it did."""
+        busy = self._busy
+        now = time.monotonic() if now is None else now
+        if not busy or now - busy["since"] < STUCK_SECONDS:
+            return False
+        frames = sys._current_frames()
+        stuck = self.worker
+        stack = "".join(traceback.format_stack(frames[stuck.ident])) if stuck and stuck.ident in frames else "?"
+        log.error("display worker stuck %s for %.0f s on %s; starting another. It was here:\n%s",
+                  busy["stage"], now - busy["since"], busy["work_id"], stack)
+        with self._lock:
+            req, self.pending = self.pending, None  # the stuck worker sees this and gives up if it wakes
+            if req:
+                self._set("error", f"Gave up: the TV worker was stuck {busy['stage']}. Try again.",
+                          req["work_id"], busy["stage"])
+        if req and busy["stage"] in IMAGE_STAGES:
+            self.failed[req["work_id"]] = time.time()
+        self._busy = None
+        self.restarts += 1
+        self._spawn()
+        return True
+
+    def health(self):
+        """For the debug page: what the worker is doing, and for how long."""
+        busy = self._busy
+        return {"alive": bool(self.worker and self.worker.is_alive()), "thread": self.worker and self.worker.name,
+                "restarts": self.restarts,
+                "busy": busy and {**busy, "since": None, "for_seconds": round(time.monotonic() - busy["since"], 1)},
+                "failed": {w: round(time.time() - t) for w, t in self.failed.items()}}
 
     def step(self):
         """Handle the pending request, if the TV is ready for it."""
@@ -63,23 +161,29 @@ class Display:
             return
         if not self.tv.paired():
             return self._finish(req, "error", "Pair with the TV first.")
-        state = self.tv.state()
+        with self._stage("checking the TV", req, quiet=True):
+            state = self.tv.state()
         if state != "art":
             # Never interrupt what someone is watching; keep the request.
+            if self.job.get("state") != "waiting":
+                log.info("%s: waiting, the TV is %s", req["work_id"], state)
             return self._set("waiting", MESSAGES.get(state, "Waiting for the TV."), req["work_id"])
         try:
-            self._set("working", "Preparing the picture…", req["work_id"])
             self._show(req)
         except images.Cancelled:
             # A newer request arrived; the loop wakes straight away to handle it.
             log.info("dropped %s for a newer request", req["work_id"])
             return
         except Exception as e:
-            log.exception("could not show %s", req["work_id"])
+            log.exception("could not show %s (while %s)", req["work_id"], req.get("stage"))
+            if req.get("stage") in IMAGE_STAGES:
+                self.failed[req["work_id"]] = time.time()
             return self._finish(req, "error", f"Couldn't show it: {e}"[:200])
+        self.failed.pop(req["work_id"], None)
         self._finish(req, "done", "On the TV now.")
         try:
-            self.prune()
+            with self._stage("cleaning up"):
+                self.prune()
         except Exception:
             log.exception("cleanup failed")
 
@@ -87,7 +191,7 @@ class Display:
         with self._lock:
             if self.pending is req:  # a newer request keeps its own status
                 self.pending = None
-                self._set(state, message, req["work_id"])
+                self._set(state, message, req["work_id"], req.get("stage"))
 
     def _show(self, req):
         work = db.get_work(req["work_id"])
@@ -95,24 +199,29 @@ class Display:
             raise RuntimeError("that work is no longer in the catalog")
         key = hashlib.sha256(
             f"{work['image_url']}|{req['layout']}|{req['mat']}|{req['pos']:.3f}".encode()).hexdigest()
-        content_id = self._already_uploaded(key)
+        superseded = lambda: self.pending is not req  # noqa: E731
+        with self._stage("looking for an earlier upload", req, "Preparing the picture…"):
+            content_id = self._already_uploaded(key)
         if not content_id:
-            superseded = lambda: self.pending is not req  # noqa: E731
-            src = images.load(images.cached(work["image_url"], "originals",
-                                            for_tv=True, stop=superseded))
-            jpg = images.jpeg(images.render(src, req["layout"], req["mat"], req["pos"]))
+            with self._stage("downloading", req, "Fetching the image…"):
+                data = images.cached(work["image_url"], "originals", for_tv=True, stop=superseded)
+            with self._stage("rendering", req, "Preparing the picture…"):
+                jpg = images.jpeg(images.render(images.load(data), req["layout"], req["mat"], req["pos"]))
             if superseded():
                 raise images.Cancelled()
             image_date = caption(work)
-            self._set("working", "Uploading to the TV…", work["id"])
-            content_id = self.tv.upload(jpg, image_date)
+            with self._stage("uploading", req, "Uploading to the TV…"):
+                content_id = self.tv.upload(jpg, image_date)
             with db.connect() as con:
                 con.execute("INSERT OR REPLACE INTO uploads VALUES (?,?,?,?)",
                             (content_id, image_date, key, time.time()))
         # Rendering and uploading take a while; check again before changing the screen.
-        if self.tv.state() != "art":
-            raise RuntimeError("the TV left art mode, so nothing was changed")
-        self.tv.show(content_id)
+        with self._stage("showing", req, "Showing it…"):
+            if self.tv.state() != "art":
+                raise RuntimeError("the TV left art mode, so nothing was changed")
+            if superseded():  # a newer request, or the watchdog gave up on this one
+                raise images.Cancelled()
+            self.tv.show(content_id)
         with db.connect() as con:
             con.execute("UPDATE uploads SET used_at=? WHERE content_id=?", (time.time(), content_id))
             con.execute("INSERT INTO history (work_id,layout,mat,pos,shown_at) VALUES (?,?,?,?,?)",
@@ -157,12 +266,26 @@ class Display:
         plan = rotation_plan(roll=True)
         if not plan["upcoming"] or not plan["due"]:
             return
-        if self.tv.state() != "art":
+        # A work whose image just failed would be retried every half minute and hold rotation
+        # up for good, so step past it for a while.
+        now = time.time()
+        upcoming = [w for w in plan["upcoming"] if now - self.failed.get(w, 0) > FAILED_SECONDS]
+        if not upcoming:
+            log.info("rotation is due but every upcoming work failed recently")
+            return
+        with self._stage("checking the TV for rotation", quiet=True):
+            state = self.tv.state()
+        if state != "art":
             log.info("rotation is due but the TV is not in art mode")
             return
-        work = db.get_work(plan["upcoming"][0])
+        if upcoming[0] != plan["upcoming"][0]:
+            log.info("rotation skips %s, which failed recently", plan["upcoming"][0])
+        work = db.get_work(upcoming[0])
         log.info("rotating to %s", work["id"])
         self.request(work["id"], *rotation_look(work))
+
+
+IMAGE_STAGES = ("downloading", "rendering")
 
 
 def rotation_look(work, prefs=None):

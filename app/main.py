@@ -1,12 +1,17 @@
+import hashlib
 import logging
+import os
+import sys
+import threading
 import time
+import traceback
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -20,6 +25,20 @@ STATIC = Path(__file__).parent / "static"
 frame = tv.FrameTV()
 screen = display.Display(frame)
 _tv_state = {"value": "unknown", "at": 0.0}
+STARTED = time.time()
+
+
+def _code_hash():
+    """A fingerprint of the running code, to tell which build is deployed when no commit was given.
+    The same as: cd app && find . -name '*.py' | sort | xargs cat | shasum -a 256"""
+    root = Path(__file__).parent
+    h = hashlib.sha256()
+    for path in sorted(root.rglob("*.py"), key=lambda p: "./" + p.relative_to(root).as_posix()):
+        h.update(path.read_bytes())
+    return h.hexdigest()[:12]
+
+
+VERSION = {"commit": os.environ.get("SOURCE_COMMIT", "").strip()[:12] or None, "code": _code_hash()}
 
 
 @asynccontextmanager
@@ -53,7 +72,24 @@ def home():
 
 @app.get("/api/health")
 def health():
-    return {"ok": True}
+    return {"ok": True, **VERSION, "up_seconds": round(time.time() - STARTED)}
+
+
+@app.get("/api/debug")
+def debug():
+    """What the TV worker is doing, and where every thread is, for when a push hangs."""
+    worker = screen.worker
+    frame_ = sys._current_frames().get(worker.ident) if worker else None
+    return {**VERSION, "up_seconds": round(time.time() - STARTED), "job": screen.job,
+            "worker": screen.health(),
+            "worker_stack": "".join(traceback.format_stack(frame_)).splitlines() if frame_ else None}
+
+
+@app.get("/api/debug/threads", response_class=PlainTextResponse)
+def debug_threads():
+    frames = sys._current_frames()
+    return "\n".join(f"--- {t.name}\n" + "".join(traceback.format_stack(frames[t.ident]))
+                     for t in threading.enumerate() if t.ident in frames)
 
 
 def work_or_404(work_id):

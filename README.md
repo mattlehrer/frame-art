@@ -102,6 +102,21 @@ Tests need no TV and no `TV_HOST`. The layout:
 4. Set the `TV_HOST` environment variable to the TV's address (required), and reserve that
    address in your router.
 5. Deploy, open the app, press **Pair with TV**, and choose Allow on the TV.
+6. Optional: turn on **Include Source Commit in Build**, so `/api/health` shows the deployed commit.
+
+## When a push doesn't reach the TV
+
+- `/api/health` shows the running build: `commit` (if Coolify passed it) and `code`, a fingerprint
+  of the code. To get the same fingerprint for a checkout, run
+  `cd app && find . -name '*.py' | sort | xargs cat | shasum -a 256` and compare the first 12 characters.
+- `/api/status` shows the job, the step it is on (`stage`) and when that step began (`since`).
+- `/api/debug` shows what the TV worker is doing, how long it has been at it, works whose image failed
+  recently, and the worker's current stack. `/api/debug/threads` shows every thread's stack.
+- The log has a line for each step of each push, with how long it took.
+
+Every download and TV call has a time limit. If the worker still spends 5 minutes on one step,
+a watchdog logs where it was stuck, gives up on that push and starts a new worker. Rotation
+skips a work whose image failed to download for 6 hours, so one broken image can't stall rotation.
 
 ## Settings
 
